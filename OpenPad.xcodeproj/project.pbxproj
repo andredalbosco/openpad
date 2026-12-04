@@ -1,0 +1,295 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+
+	};
+	objectVersion = 56;
+	objects = {
+		858400A2D9244CD0AB3A9AAA = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = DocumentEditor.swift;
+			sourceTree = "<group>";
+		};
+		9C230F9C77714A6E9443E802 = {
+			isa = PBXBuildFile;
+			fileRef = 858400A2D9244CD0AB3A9AAA;
+		};
+		F35C28590C3E44C8B300FD87 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = BoardEditor.swift;
+			sourceTree = "<group>";
+		};
+		382004B03E7F46CF96FE99F9 = {
+			isa = PBXBuildFile;
+			fileRef = F35C28590C3E44C8B300FD87;
+		};
+		9354F409E7CA491995E9CEFE = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = BoardCanvas.swift;
+			sourceTree = "<group>";
+		};
+		6B149631C7BF4FB98082DA80 = {
+			isa = PBXBuildFile;
+			fileRef = 9354F409E7CA491995E9CEFE;
+		};
+		F55871E41DBB4EFCA3CB3EF2 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = BoardDocument.swift;
+			sourceTree = "<group>";
+		};
+		4B99A8CFAEBE4714903742DF = {
+			isa = PBXBuildFile;
+			fileRef = F55871E41DBB4EFCA3CB3EF2;
+		};
+		4411227784337DBB3AE28994 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = App.swift;
+			sourceTree = "<group>";
+		};
+		5117825D73A88006C939CF79 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Editor.swift;
+			sourceTree = "<group>";
+		};
+		D8FF17AF45AC5024DDCAB92B = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = InkInput.swift;
+			sourceTree = "<group>";
+		};
+		B325E5B4DBB51B7995DAF899 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = InkAnnotation.swift;
+			sourceTree = "<group>";
+		};
+		B8B41A1E3E2F62E35B18007F = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = FountainPen.swift;
+			sourceTree = "<group>";
+		};
+		7B594B6DB375E1BF3F23CDD6 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		C009BA55A495B382C9BE1A6D = {
+			isa = PBXBuildFile;
+			fileRef = 4411227784337DBB3AE28994;
+		};
+		858D7E0E8CAA818B350BC6DA = {
+			isa = PBXBuildFile;
+			fileRef = 5117825D73A88006C939CF79;
+		};
+		A3476306F54F3506A8363551 = {
+			isa = PBXBuildFile;
+			fileRef = D8FF17AF45AC5024DDCAB92B;
+		};
+		5A5377A6979236128F75A6DE = {
+			isa = PBXBuildFile;
+			fileRef = B325E5B4DBB51B7995DAF899;
+		};
+		5A4865F3CEA5AC29228259E3 = {
+			isa = PBXBuildFile;
+			fileRef = B8B41A1E3E2F62E35B18007F;
+		};
+		BCE16DD0260827ECF338C787 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B99A8CFAEBE4714903742DF,
+				6B149631C7BF4FB98082DA80,
+				382004B03E7F46CF96FE99F9,
+				9C230F9C77714A6E9443E802,
+				C009BA55A495B382C9BE1A6D,
+				858D7E0E8CAA818B350BC6DA,
+				A3476306F54F3506A8363551,
+				5A5377A6979236128F75A6DE,
+				5A4865F3CEA5AC29228259E3,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7D1043473D55BFA90E8530D3 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = OpenPad.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		3685E330EC5277A9DD5661C6 = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = Assets.xcassets;
+			sourceTree = "<group>";
+		};
+		2E03FC9C8D896B37E45626A1 = {
+			isa = PBXBuildFile;
+			fileRef = 3685E330EC5277A9DD5661C6;
+		};
+		0189424A5A60FED329FA868E = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2E03FC9C8D896B37E45626A1,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F27FEDE2220BCD326AEE3E86 = {
+			isa = PBXGroup;
+			children = (
+				F55871E41DBB4EFCA3CB3EF2,
+				9354F409E7CA491995E9CEFE,
+				F35C28590C3E44C8B300FD87,
+				858400A2D9244CD0AB3A9AAA,
+				4411227784337DBB3AE28994,
+				5117825D73A88006C939CF79,
+				D8FF17AF45AC5024DDCAB92B,
+				B325E5B4DBB51B7995DAF899,
+				B8B41A1E3E2F62E35B18007F,
+				3685E330EC5277A9DD5661C6,
+				7B594B6DB375E1BF3F23CDD6,
+			);
+			path = OpenPad;
+			sourceTree = "<group>";
+		};
+		FBDC4F23F93125BBEEAE800C = {
+			isa = PBXGroup;
+			children = (
+				7D1043473D55BFA90E8530D3,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B28B7AF69320201D1CF206EB = {
+			isa = PBXGroup;
+			children = (
+				F27FEDE2220BCD326AEE3E86,
+				FBDC4F23F93125BBEEAE800C,
+			);
+			sourceTree = "<group>";
+		};
+		7082CC0B6FC1282FCEABD07A = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				PRODUCT_NAME = OpenPad;
+				PRODUCT_BUNDLE_IDENTIFIER = local.andredalbosco.openpad;
+				INFOPLIST_FILE = OpenPad/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				CODE_SIGN_STYLE = Automatic;
+				TARGETED_DEVICE_FAMILY = 2;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = YES;
+				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+			};
+		};
+		639A7CA24D39909E713B47F7 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				PRODUCT_NAME = OpenPad;
+				PRODUCT_BUNDLE_IDENTIFIER = local.andredalbosco.openpad;
+				INFOPLIST_FILE = OpenPad/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+				CODE_SIGN_STYLE = Automatic;
+				TARGETED_DEVICE_FAMILY = 2;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = YES;
+				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			};
+		};
+		651ECA092BE81738918D8CDB = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7082CC0B6FC1282FCEABD07A,
+				639A7CA24D39909E713B47F7,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0E8A3AD980EC179856012B7E = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 651ECA092BE81738918D8CDB;
+			buildPhases = (
+				BCE16DD0260827ECF338C787,
+				0189424A5A60FED329FA868E,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = OpenPad;
+			productName = OpenPad;
+			productReference = 7D1043473D55BFA90E8530D3;
+			productType = "com.apple.product-type.application";
+		};
+		89E1FD6268CC0F221A2BE178 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SWIFT_VERSION = 5.0;
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+			};
+		};
+		E6DE6C99132752C914FEF632 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SWIFT_VERSION = 5.0;
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+			};
+		};
+		F8C70E4123C9AE82C42562CC = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				89E1FD6268CC0F221A2BE178,
+				E6DE6C99132752C914FEF632,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		633579642D79D259F3001E4F = {
+			isa = PBXProject;
+			buildConfigurationList = F8C70E4123C9AE82C42562CC;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = B28B7AF69320201D1CF206EB;
+			productRefGroup = FBDC4F23F93125BBEEAE800C;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				0E8A3AD980EC179856012B7E,
+			);
+		};
+	};
+	rootObject = 633579642D79D259F3001E4F;
+}

@@ -1,0 +1,116 @@
+import UIKit
+import PDFKit
+
+final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
+    let document: PadDocument
+    var makeBoard: (() -> Void)?
+    private let pdfView = PDFView()
+    private lazy var input = InkInput(pdfView: pdfView, preview: { [weak self] page, path in
+        self?.showPreview(path, on: page)
+    }, commit: { [weak self] page, path in
+        self?.addStroke(path, to: page)
+    })
+    private var overlays: [ObjectIdentifier: PageInkPreview] = [:]
+    private var activePreview: (page: PDFPage, path: CGPath)?
+    private var undoStack: [(PDFPage, PDFAnnotation)] = []
+    init(document: PadDocument) {
+        self.document = document
+        super.init(file: document)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(document:)") }
+
+    override func loadView() { view = pdfView }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let board = UIBarButtonItem(title: "Make Board…", primaryAction: UIAction { [weak self] _ in
+            self?.makeBoard?()
+        })
+        navigationItem.rightBarButtonItems = [undoButton, board]
+        pdfView.pageOverlayViewProvider = self
+        pdfView.displayMode = .singlePageContinuous
+        pdfView.displayDirection = .vertical
+        pdfView.displayBox = .cropBox
+        pdfView.autoScales = true
+        document.onReload = { [weak self] in self?.displayDocument() }
+        displayDocument()
+    }
+
+    private func showPreview(_ path: CGPath?, on page: PDFPage) {
+        activePreview = path.map { (page, $0) }
+        overlays[ObjectIdentifier(page)]?.outline = path
+    }
+
+    private func addStroke(_ path: CGPath, to page: PDFPage) {
+        guard page.document === document.pdf,
+              let annotation = InkAnnotation.add(path: path, to: page) else { return }
+        undoStack.append((page, annotation))
+        document.updateChangeCount(.done)
+        updateControls()
+    }
+
+    private func displayDocument() {
+        input.finish()
+        activePreview = nil
+        undoStack.removeAll()
+        pdfView.document = document.pdf
+        updateControls()
+    }
+
+    override var allowsEditing: Bool { document.pdf.allowsCommenting && !document.pdf.isEncrypted }
+    override var hasUndo: Bool { !undoStack.isEmpty }
+    override func setInkEnabled(_ enabled: Bool) { input.isEnabled = enabled }
+    override func finishStroke() { if isViewLoaded { input.finish() } }
+
+    override func removeLastStroke() {
+        guard let (page, annotation) = undoStack.popLast() else { return }
+        // Invalidate the appearance while PDFKit still associates it with the page.
+        annotation.shouldDisplay = false
+        page.removeAnnotation(annotation)
+        document.updateChangeCount(.undone)
+    }
+
+    func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
+        let overlay = PageInkPreview(pdfView: view, page: page)
+        overlays[ObjectIdentifier(page)] = overlay
+        if let activePreview, activePreview.page === page { overlay.outline = activePreview.path }
+        return overlay
+    }
+
+    func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
+        let key = ObjectIdentifier(page)
+        if overlays[key] === overlayView { overlays.removeValue(forKey: key) }
+    }
+}
+
+final class PageInkPreview: UIView {
+    private weak var pdfView: PDFView?
+    private let page: PDFPage
+    var outline: CGPath? { didSet { updatePath() } }
+    override class var layerClass: AnyClass { CAShapeLayer.self }
+
+    init(pdfView: PDFView, page: PDFPage) {
+        self.pdfView = pdfView
+        self.page = page
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isOpaque = false
+        clipsToBounds = true
+        (layer as! CAShapeLayer).fillColor = UIColor.black.cgColor
+    }
+    required init?(coder: NSCoder) { fatalError("Use init(pdfView:page:)") }
+    override func layoutSubviews() { super.layoutSubviews(); updatePath() }
+    override func didMoveToWindow() { super.didMoveToWindow(); updatePath() }
+
+    private func updatePath() {
+        let shape = layer as! CAShapeLayer
+        guard let pdfView, let outline, window != nil else { shape.path = nil; return }
+        func local(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            convert(pdfView.convert(CGPoint(x: x, y: y), from: page), from: pdfView)
+        }
+        let o = local(0, 0), x = local(1, 0), y = local(0, 1)
+        var t = CGAffineTransform(a: x.x-o.x, b: x.y-o.y, c: y.x-o.x, d: y.y-o.y, tx: o.x, ty: o.y)
+        shape.path = outline.copy(using: &t)
+    }
+}
