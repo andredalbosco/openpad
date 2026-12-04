@@ -2,9 +2,30 @@ import PDFKit
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
+enum PenWidth: Double, CaseIterable {
+    case fine = 0.35, medium = 0.8, broad = 1.2
+
+    var title: String { "\(rawValue) mm" }
+    var base: Double { 2.079 * (rawValue / 0.8) }
+    static var selected: Self {
+        get { Self(rawValue: UserDefaults.standard.double(forKey: "PenWidthMM")) ?? .medium }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "PenWidthMM") }
+    }
+
+    @MainActor static func menu(onChange: @escaping () -> Void) -> UIMenu {
+        UIMenu(title: "Pen Width", children: allCases.map { width in
+            UIAction(title: width.title, state: selected == width ? .on : .off) { _ in
+                selected = width
+                onChange()
+            }
+        })
+    }
+}
+
 @MainActor
 final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private static let unitsPerPoint = 11.0 / 6.0
+    static let eraserRadius: CGFloat = 8
 
     private struct Surface {
         let origin: CGPoint
@@ -38,7 +59,7 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
             self.touch = touch
             self.surface = surface
             self.displayScale = displayScale
-            pen = FountainPen(zoom: zoom, pencil: touch.type == .pencil)
+            pen = FountainPen(base: PenWidth.selected.base, zoom: zoom, pencil: touch.type == .pencil)
         }
 
         func applyLastSample() {
@@ -59,6 +80,11 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
     }
 
     private let surfaceAt: (CGPoint) -> Surface?
+    private let hoverZoom: (CGPoint) -> CGFloat?
+    private let cursor = CAShapeLayer()
+    private var hover: UIHoverGestureRecognizer?
+    private var erasing = false
+    private var eraserContact = false
     private var stroke: Stroke?
 
     convenience init(pdfView: PDFView, preview: @escaping (PDFPage, CGPath?) -> Void,
@@ -80,14 +106,15 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
     convenience init(boardView: UIView, worldPoint: @escaping (CGPoint) -> CGPoint,
                      zoom: @escaping () -> CGFloat, preview: @escaping (CGPath?) -> Void,
                      commit: @escaping (CGPath) -> Void) {
-        self.init(view: boardView) { location in
+        self.init(view: boardView, hoverZoom: { _ in zoom() }) { location in
             Surface(origin: worldPoint(location), yDown: true, zoom: zoom(), convert: worldPoint,
                     preview: preview, commit: commit)
         }
     }
 
-    private init(view: UIView, surfaceAt: @escaping (CGPoint) -> Surface?) {
+    private init(view: UIView, hoverZoom: ((CGPoint) -> CGFloat?)? = nil, surfaceAt: @escaping (CGPoint) -> Surface?) {
         self.surfaceAt = surfaceAt
+        self.hoverZoom = hoverZoom ?? { surfaceAt($0)?.zoom }
         super.init(target: nil, action: nil)
         allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         cancelsTouchesInView = false
@@ -95,6 +122,62 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
         delaysTouchesEnded = false
         delegate = self
         view.addGestureRecognizer(self)
+        #if !targetEnvironment(macCatalyst)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hoverChanged(_:)))
+        hover.allowedTouchTypes = allowedTouchTypes
+        hover.cancelsTouchesInView = false
+        hover.delegate = self
+        view.addGestureRecognizer(hover)
+        self.hover = hover
+        cursor.isHidden = true
+        cursor.zPosition = 1
+        cursor.shadowColor = UIColor.white.cgColor
+        cursor.shadowRadius = 1
+        cursor.shadowOffset = .zero
+        cursor.actions = ["hidden": NSNull(), "position": NSNull(), "bounds": NSNull(), "path": NSNull(),
+                          "fillColor": NSNull(), "strokeColor": NSNull(), "lineWidth": NSNull(), "shadowOpacity": NSNull()]
+        view.layer.addSublayer(cursor)
+        #endif
+    }
+
+    func setTool(enabled: Bool, erasing: Bool = false) {
+        self.erasing = erasing
+        if !enabled || !erasing { eraserContact = false }
+        isEnabled = enabled && !erasing
+        hover?.isEnabled = enabled
+        if let hover { hoverChanged(hover) }
+    }
+
+    func setEraserContact(_ active: Bool) {
+        eraserContact = active
+        if active { cursor.isHidden = true }
+    }
+
+    @objc private func hoverChanged(_ gesture: UIHoverGestureRecognizer) {
+        guard gesture.isEnabled, gesture.state == .began || gesture.state == .changed,
+              stroke == nil, !eraserContact, let view, let window = view.window, window.isKeyWindow else {
+            cursor.isHidden = true
+            return
+        }
+        if #available(iOS 17.5, *), !UIPencilInteraction.prefersHoverToolPreview {
+            cursor.isHidden = true
+            return
+        }
+        let location = gesture.location(in: view)
+        guard view.bounds.contains(location), let zoom = hoverZoom(location), zoom.isFinite, zoom > 0 else {
+            cursor.isHidden = true
+            return
+        }
+        let radius = erasing ? Self.eraserRadius : PenWidth.selected.base * zoom / Self.unitsPerPoint
+        let box = CGRect(x: 0, y: 0, width: radius * 2, height: radius * 2)
+        cursor.bounds = box
+        cursor.position = location
+        cursor.path = CGPath(ellipseIn: box, transform: nil)
+        cursor.fillColor = erasing ? UIColor.clear.cgColor : UIColor.black.cgColor
+        cursor.strokeColor = erasing ? UIColor.darkGray.cgColor : UIColor.white.cgColor
+        cursor.lineWidth = erasing ? 1 : 1 / max(1, view.traitCollection.displayScale)
+        cursor.shadowOpacity = erasing ? 1 : 0
+        cursor.isHidden = false
     }
 
     // Let PDFKit navigate with fingers while the Pencil draws.
@@ -119,6 +202,7 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
+        cursor.isHidden = true
         guard let view, let touch = touches.first else { return }
         if let prior = stroke {
             guard prior.touch == nil else { return }
@@ -206,6 +290,7 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
 
     /// Flush live or pending geometry before saving or replacing the document.
     func finish() {
+        cursor.isHidden = true
         guard let stroke else { return }
         complete(stroke)
         if state == .began || state == .changed { state = .ended }

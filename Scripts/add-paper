@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Send one or more PDFs to the Papers shelf on the iPad configured for OpenPad."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+
+def send(pdfs):
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    xcode = Path("/Applications/Xcode.app/Contents/Developer")
+    if "DEVELOPER_DIR" not in env and xcode.is_dir() and subprocess.run(
+        ["xcrun", "--find", "devicectl"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode != 0:
+        env["DEVELOPER_DIR"] = str(xcode)
+
+    for pdf in pdfs:
+        if not pdf.is_file() or pdf.suffix.lower() != ".pdf":
+            raise ValueError(f"Expected a PDF file: {pdf}")
+    # Validate with the same PDF framework used by the board editor.
+    validate = '''ObjC.import("PDFKit");
+    function run(paths) {
+        for (const path of paths) {
+            const pdf = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(path));
+            if (!pdf || !pdf.pageCount || pdf.isLocked) throw Error("Cannot open PDF: " + path);
+        }
+    }'''
+    subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", validate, *map(str, pdfs)], check=True)
+    target = subprocess.check_output(
+        ["xcrun", "xcodebuild", "-project", str(root / "OpenPad.xcodeproj"), "-target", "OpenPad",
+         "-sdk", "iphoneos", "-configuration", "Release", "-showBuildSettings", "-json"], env=env)
+    settings = json.loads(target)[0]["buildSettings"]
+    device = settings.get("OPENPAD_INSTALL_DEVICE")
+    if not device:
+        raise ValueError("Set OPENPAD_INSTALL_DEVICE[sdk=iphoneos*] in OpenPad.local.xcconfig.")
+    domain = ["--device", device, "--domain-type", "appDataContainer",
+              "--domain-identifier", settings["PRODUCT_BUNDLE_IDENTIFIER"]]
+    with tempfile.TemporaryDirectory(prefix="openpad-paper-") as work:
+        work = Path(work)
+        def contents(directory):
+            output = work / "listing.json"
+            subprocess.run(["xcrun", "devicectl", "device", "info", "files", *domain, "--subdirectory", directory,
+                            "--no-recurse", "--quiet", "--json-output", str(output)], env=env, check=True)
+            return {entry["name"] for entry in json.loads(output.read_text())["result"]["files"]}
+
+        def upload(source, destination):
+            subprocess.run(["xcrun", "devicectl", "device", "copy", "to", *domain, "--source", str(source),
+                            "--destination", destination, "--quiet"], env=env, check=True)
+
+        existing = contents("Documents/Papers") if "Papers" in contents("Documents") else set()
+        marker = work / "ready"
+        marker.write_text("ready\n")
+        for pdf in pdfs:
+            board = pdf.stem + ".openpad"
+            if board in existing:
+                print(f"Already present: {board}")
+                continue
+            digest = hashlib.sha256()
+            with pdf.open("rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(block)
+            # Retrying the same transfer reuses its hidden staging folder after a disconnect.
+            transfer_id = uuid.uuid5(uuid.NAMESPACE_URL, pdf.name + ":" + digest.hexdigest())
+            remote = f"Documents/.openpad-paper-{transfer_id}"
+            with tempfile.TemporaryDirectory(dir=work) as stage:
+                staged = Path(stage) / pdf.name
+                try:
+                    os.link(pdf.resolve(), staged)
+                except OSError:
+                    shutil.copy2(pdf, staged)
+                upload(stage, remote)
+                upload(marker, remote + ".ready")
+            existing.add(board)
+            print(f"Sent {pdf.name}. OpenPad will add it to Papers when active.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pdf", type=Path, nargs="+", help="PDF to add to OpenPad")
+    try:
+        send([p.absolute() for p in parser.parse_args().pdf])
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"add-paper: {Path(error.cmd[0]).name} failed (exit {error.returncode}).")
+    except (OSError, ValueError) as error:
+        sys.exit(f"add-paper: {error}")

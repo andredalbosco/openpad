@@ -6,6 +6,16 @@
 	};
 	objectVersion = 56;
 	objects = {
+		DDBF089E56164CFC8E3B015D = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = BoardSidebar.swift;
+			sourceTree = "<group>";
+		};
+		23E727ED93D744C8AC6C5B56 = {
+			isa = PBXBuildFile;
+			fileRef = DDBF089E56164CFC8E3B015D;
+		};
 		B82BF4B2D3BA41AABCD2FF01 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -118,6 +128,7 @@
 			files = (
 				4B99A8CFAEBE4714903742DF,
 				3C28B1B4709448F68C5301A2,
+				23E727ED93D744C8AC6C5B56,
 				6B149631C7BF4FB98082DA80,
 				382004B03E7F46CF96FE99F9,
 				9C230F9C77714A6E9443E802,
@@ -165,6 +176,7 @@
 			children = (
 				F55871E41DBB4EFCA3CB3EF2,
 				B82BF4B2D3BA41AABCD2FF01,
+				DDBF089E56164CFC8E3B015D,
 				9354F409E7CA491995E9CEFE,
 				F35C28590C3E44C8B300FD87,
 				858400A2D9244CD0AB3A9AAA,

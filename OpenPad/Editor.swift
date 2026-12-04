@@ -15,6 +15,7 @@ final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
     private var pendingPosition: PDFReadingPosition?
     private var appeared = false
     private var undoStack: [(PDFPage, PDFAnnotation)] = []
+    private let widthButton = UIBarButtonItem(image: UIImage(systemName: "lineweight"), menu: nil)
     init(document: PadDocument) {
         self.document = document
         super.init(file: document)
@@ -32,7 +33,9 @@ final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
         let board = UIBarButtonItem(title: "Make Board…", primaryAction: UIAction { [weak self] _ in
             self?.makeBoard?()
         })
-        navigationItem.rightBarButtonItems = [undoButton, board]
+        widthButton.accessibilityLabel = "Pen width"
+        updateWidthMenu()
+        navigationItem.rightBarButtonItems = [undoButton, widthButton, board]
         #endif
         pdfView.pageOverlayViewProvider = self
         pdfView.displayMode = .singlePageContinuous
@@ -85,7 +88,15 @@ final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
 
     override var allowsEditing: Bool { super.allowsEditing && document.pdf.allowsCommenting && !document.pdf.isEncrypted }
     override var hasUndo: Bool { !undoStack.isEmpty }
-    override func setInkEnabled(_ enabled: Bool) { input.isEnabled = enabled }
+    private func updateWidthMenu() {
+        widthButton.accessibilityValue = PenWidth.selected.title
+        widthButton.menu = PenWidth.menu { [weak self] in self?.updateWidthMenu() }
+    }
+
+    override func setInkEnabled(_ enabled: Bool) {
+        input.setTool(enabled: enabled)
+        widthButton.isEnabled = enabled
+    }
     override func finishStroke() { if isViewLoaded { input.finish() } }
 
     override func removeLastStroke() {

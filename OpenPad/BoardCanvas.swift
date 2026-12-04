@@ -9,6 +9,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private var pages: [CGRect] = []
     private var tiles: [Int: BoardPageTiles] = [:]
     private var renderLock = NSLock()
+    private let dots = BoardDotGrid()
     private let savedInk = BoardInkView()
     private let liveInk = CAShapeLayer()
     private var livePath: CGPath?
@@ -17,12 +18,20 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private var needsInitialFit = true
     private var cameraChanged = false
     private var pinchAnchor = CGPoint.zero
+    private var previousPanTouches = 0
+    private var restartPan = false
+    private var directPan = false
+    private var canCoast = false
+    private var deceleration: CADisplayLink?
+    private var velocity = CGPoint.zero
+    private var lastFrameTime: CFTimeInterval = 0
     private let pan = UIPanGestureRecognizer()
     private let pinch = UIPinchGestureRecognizer()
     private let eraser = UILongPressGestureRecognizer()
     private var lastErasePoint: CGPoint?
     private lazy var input = InkInput(boardView: self, worldPoint: { [weak self] p in
-        self?.worldPoint(p) ?? p
+        self?.stopCoasting()
+        return self?.worldPoint(p) ?? p
     }, zoom: { [weak self] in self?.scale ?? 1 }, preview: { [weak self] path in
         self?.livePath = path
         self?.displayLiveInk()
@@ -34,6 +43,13 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     })
 
     var onStrokeCommitted: (() -> Void)?
+    var showsDots = UserDefaults.standard.object(forKey: "BoardShowsDots") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showsDots, forKey: "BoardShowsDots")
+            dots.isHidden = !showsDots
+            if showsDots { dots.position(in: bounds, center: cameraCenter, zoom: scale) }
+        }
+    }
     var isErasing = false {
         didSet { finishStroke(); updateTool() }
     }
@@ -46,7 +62,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
             lastErasePoint = nil
             refreshInk()
         }
-        input.isEnabled = inkEnabled && !isErasing
+        input.setTool(enabled: inkEnabled, erasing: isErasing)
         eraser.isEnabled = inkEnabled && isErasing
     }
 
@@ -57,6 +73,8 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         backgroundColor = UIColor(white: 0.94, alpha: 1)
         clipsToBounds = true
         isMultipleTouchEnabled = true
+        dots.isHidden = !showsDots
+        addSubview(dots)
         savedInk.isOpaque = false
         savedInk.backgroundColor = .clear
         savedInk.isUserInteractionEnabled = false
@@ -87,6 +105,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError("Use init(document:)") }
 
     func reload() {
+        stopCoasting(save: false)
         input.finish()
         lastErasePoint = nil
         livePath = nil
@@ -115,7 +134,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
                 return rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
             }
             let frame = CGRect(x: -size.width / 2, y: top, width: size.width, height: size.height)
-            top = frame.maxY + 24
+            top = frame.maxY + (document.compactPages ? 0 : 24)
             return frame
         }
         cameraChanged = false
@@ -127,28 +146,50 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         #endif
         needsInitialFit = camera == nil
         if let position = camera {
-            cameraCenter = position.center
+            cameraCenter = restoredCenter(position)
             scale = limitedZoom(position.zoom)
         }
         refreshInk()
         setNeedsLayout()
     }
 
+    private func restoredCenter(_ camera: BoardCameraState) -> CGPoint {
+        let oldCompact = camera.compactPages ?? false
+        guard oldCompact != document.compactPages, !pages.isEmpty else { return camera.center }
+        let oldGap: CGFloat = oldCompact ? 0 : 24
+        let newGap: CGFloat = document.compactPages ? 0 : 24
+        // Locate the camera in its saved layout and keep its offset from the same PDF page.
+        let delta = oldGap - newGap
+        var low = 0, high = pages.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if pages[mid].minY + CGFloat(mid) * delta <= camera.center.y { low = mid + 1 } else { high = mid }
+        }
+        let i = max(0, low - 1)
+        var y = camera.center.y - CGFloat(i) * delta
+        if i + 1 < pages.count, oldGap > 0, y > pages[i].maxY {
+            y = pages[i].maxY + (y - pages[i].maxY) * newGap / oldGap
+        }
+        return CGPoint(x: camera.center.x, y: y)
+    }
+
     func refreshInk() { savedInk.replace(with: document.strokes) }
 
     func finishStroke() {
+        stopCoasting()
         input.finish()
         finishErase()
         rememberCamera()
     }
 
     @objc private func erased(_ gesture: UILongPressGestureRecognizer) {
+        input.setEraserContact(gesture.state == .began || gesture.state == .changed)
         guard inkEnabled, isErasing else { return }
         switch gesture.state {
         case .began, .changed, .ended:
             if gesture.state != .began && lastErasePoint == nil { return }
             let point = worldPoint(gesture.location(in: self))
-            savedInk.hideStrokes(from: lastErasePoint ?? point, to: point, radius: 8 / scale)
+            savedInk.hideStrokes(from: lastErasePoint ?? point, to: point, radius: InkInput.eraserRadius / scale)
             lastErasePoint = point
             if gesture.state == .ended { finishErase() }
         case .cancelled, .failed:
@@ -173,7 +214,9 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         savedInk.frame = bounds
         if needsInitialFit, let first = pages.first {
             let width = max(1, bounds.width - 40), height = max(1, bounds.height - 40)
-            scale = limitedZoom(min(width / first.width, height / first.height))
+            let widths = pages.map(\.width).sorted()
+            let bookWidth = max(first.width, widths[widths.count / 2])
+            scale = limitedZoom(min(width / bookWidth, height / first.height))
             cameraCenter = CGPoint(x: first.midX, y: first.midY)
             needsInitialFit = false
         }
@@ -214,6 +257,17 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         rememberCamera()
     }
 
+    func fitPageWidth() {
+        finishStroke()
+        layoutIfNeeded()
+        guard !pages.isEmpty, bounds.width > 40 else { return }
+        let page = pages[currentPageIndex]
+        scale = limitedZoom((bounds.width - 40) / page.width)
+        cameraCenter.x = page.midX
+        moveCamera()
+        rememberCamera()
+    }
+
     func zoom(by factor: CGFloat) {
         guard factor.isFinite, factor > 0 else { return }
         finishStroke()
@@ -239,7 +293,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
 
     private func rememberCamera() {
         if cameraChanged {
-            let position = BoardCameraState(center: cameraCenter, zoom: scale)
+            let position = BoardCameraState(center: cameraCenter, zoom: scale, compactPages: document.compactPages)
             #if targetEnvironment(macCatalyst)
             if let data = try? PropertyListEncoder().encode(position) { UserDefaults.standard.set(data, forKey: cameraKey) }
             #else
@@ -257,13 +311,15 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         var index = firstPage(endingAtOrAfter: visible.minY)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if showsDots { dots.position(in: bounds, center: cameraCenter, zoom: scale) }
         while index < pages.count, pages[index].minY <= visible.maxY {
             let rect = pages[index]
             if visible.intersects(rect) {
                 needed.insert(index)
                 if tiles[index] == nil, let source = pageSource, let page = source.page(at: index) {
                     let tile = BoardPageTiles(page: page, document: source, lock: renderLock, size: rect.size,
-                                              displayScale: traitCollection.displayScale)
+                                              displayScale: traitCollection.displayScale,
+                                              drawsDivider: document.compactPages && index > 0)
                     layer.insertSublayer(tile, below: savedInk.layer)
                     tiles[index] = tile
                 }
@@ -292,32 +348,100 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
+        let touches = g.numberOfTouches
         switch g.state {
-        case .began, .changed:
+        case .began, .changed, .ended:
+            if g.state == .began {
+                stopCoasting()
+                previousPanTouches = touches
+                restartPan = false
+                canCoast = false
+            }
             let delta = g.translation(in: self)
             g.setTranslation(.zero, in: self)
-            guard pinch.state != .began, pinch.state != .changed else { return }
-            if g.modifierFlags.contains(.command) {
+            if pinch.state == .began || pinch.state == .changed || restartPan ||
+                (g.state == .changed && previousPanTouches != touches) {
+                previousPanTouches = touches
+                restartPan = false
+                canCoast = false
+            } else if g.modifierFlags.contains(.command) {
                 let location = g.location(in: self)
                 zoom(to: scale * exp(delta.y / 250), around: location, keeping: worldPoint(location))
+                canCoast = false
             } else {
-                cameraCenter.x -= delta.x / scale
-                cameraCenter.y -= delta.y / scale
-                moveCamera()
+                if delta != .zero { translate(by: delta) }
+                // Scroll devices deliver their own momentum. Only a physical finger drag needs a glide.
+                if g.state != .ended { canCoast = directPan && touches == 1 }
             }
-        case .ended, .cancelled: rememberCamera()
+            if g.state == .ended {
+                if canCoast { startCoasting(g.velocity(in: self)) }
+                if deceleration == nil { rememberCamera() }
+                canCoast = false
+            }
+        case .cancelled: canCoast = false; rememberCamera()
         default: break
         }
+    }
+
+    private func translate(by delta: CGPoint) {
+        cameraCenter.x -= delta.x / scale
+        cameraCenter.y -= delta.y / scale
+        moveCamera()
+    }
+
+    private func startCoasting(_ initial: CGPoint) {
+        guard !UIAccessibility.isReduceMotionEnabled, hypot(initial.x, initial.y) > 60 else { return }
+        velocity = initial
+        lastFrameTime = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(coast(_:)))
+        deceleration = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func coast(_ link: CADisplayLink) {
+        let dt = max(0, min(0.1, link.timestamp - lastFrameTime))
+        lastFrameTime = link.timestamp
+        let rate = 1000 * log(UIScrollView.DecelerationRate.normal.rawValue)
+        let decay = exp(rate * dt)
+        let travel = (decay - 1) / rate
+        translate(by: CGPoint(x: velocity.x * travel, y: velocity.y * travel))
+        velocity = CGPoint(x: velocity.x * decay, y: velocity.y * decay)
+        if hypot(velocity.x, velocity.y) < 12 { stopCoasting() }
+    }
+
+    private func stopCoasting(save: Bool = true) {
+        guard let deceleration else { return }
+        deceleration.invalidate()
+        self.deceleration = nil
+        if save { rememberCamera() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopCoasting() }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        stopCoasting()
+        if gestureRecognizer === pan { directPan = touch.type == .direct }
+        return true
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
         let location = g.location(in: self)
         switch g.state {
         case .began, .changed:
-            if g.state == .began { pinchAnchor = worldPoint(location) }
+            if g.state == .began {
+                stopCoasting()
+                pinchAnchor = worldPoint(location)
+                canCoast = false
+            }
             zoom(to: scale * g.scale, around: location, keeping: pinchAnchor)
             g.scale = 1
-        case .ended, .cancelled: rememberCamera()
+        case .ended, .cancelled:
+            restartPan = true
+            pan.setTranslation(.zero, in: self)
+            rememberCamera()
         default: break
         }
     }
@@ -328,16 +452,70 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     }
 }
 
+/// The bitmap moves with the paper. Panning only shifts its layer, and pinching reuses it between scale levels.
+private final class BoardDotGrid: UIView {
+    private var cellSize: CGFloat = 0
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isOpaque = false
+        backgroundColor = .clear
+        layer.anchorPoint = .zero
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    func position(in viewport: CGRect, center: CGPoint, zoom: CGFloat) {
+        guard !viewport.isEmpty else { return }
+        var worldSpacing = 5 * 72.0 / 25.4
+        let originalSpacing = worldSpacing * zoom
+        while worldSpacing * zoom < 10 { worldSpacing *= 2 }
+        let spacing = worldSpacing * zoom
+        let cell = pow(2, floor(log2(spacing)))
+        let size = CGSize(width: viewport.width + 2 * cell, height: viewport.height + 2 * cell)
+        if cellSize != cell || bounds.size != size {
+            cellSize = cell
+            bounds.size = size
+            setNeedsDisplay()
+        }
+        func origin(_ midpoint: CGFloat, _ coordinate: CGFloat) -> CGFloat {
+            let phase = midpoint - coordinate.truncatingRemainder(dividingBy: worldSpacing) * zoom - spacing / 2
+            let remainder = phase.truncatingRemainder(dividingBy: spacing)
+            return remainder > 0 ? remainder - spacing : remainder
+        }
+        layer.position = CGPoint(x: origin(viewport.midX, center.x), y: origin(viewport.midY, center.y))
+        layer.setAffineTransform(CGAffineTransform(scaleX: spacing / cell, y: spacing / cell))
+        layer.opacity = Float(max(0.35, min(1, originalSpacing / 10)))
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard cellSize > 0 else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = contentScaleFactor
+        format.opaque = false
+        let tile = UIGraphicsImageRenderer(size: CGSize(width: cellSize, height: cellSize), format: format).image { renderer in
+            let radius: CGFloat = 0.7
+            renderer.cgContext.setFillColor(gray: 0.36, alpha: 0.40)
+            renderer.cgContext.fillEllipse(in: CGRect(x: cellSize / 2 - radius, y: cellSize / 2 - radius,
+                                                      width: 2 * radius, height: 2 * radius))
+        }
+        tile.drawAsPattern(in: bounds)
+    }
+}
+
 /// A visible page retains only the tiles needed at the current display resolution.
 private final class BoardPageTiles: CATiledLayer {
     private let page: PDFPage?
     private let source: PDFDocument?
     private let drawingLock: NSLock
+    private let drawsDivider: Bool
 
-    init(page: PDFPage, document: PDFDocument, lock: NSLock, size: CGSize, displayScale: CGFloat) {
+    init(page: PDFPage, document: PDFDocument, lock: NSLock, size: CGSize, displayScale: CGFloat, drawsDivider: Bool) {
         self.page = page
         source = document
         drawingLock = lock
+        self.drawsDivider = drawsDivider
         super.init()
         anchorPoint = .zero
         bounds = CGRect(origin: .zero, size: size)
@@ -353,6 +531,7 @@ private final class BoardPageTiles: CATiledLayer {
         page = original?.page
         source = original?.source
         drawingLock = original?.drawingLock ?? NSLock()
+        drawsDivider = original?.drawsDivider ?? false
         super.init(layer: layer)
     }
 
@@ -384,6 +563,13 @@ private final class BoardPageTiles: CATiledLayer {
         }
         drawingLock.unlock()
         ctx.restoreGState()
+        if drawsDivider {
+            ctx.saveGState()
+            ctx.setFillColor(gray: 0, alpha: 0.16)
+            let pixel = 1 / max(1, hypot(ctx.ctm.c, ctx.ctm.d))
+            ctx.fill(CGRect(x: 0, y: 0, width: bounds.width, height: pixel))
+            ctx.restoreGState()
+        }
     }
 }
 

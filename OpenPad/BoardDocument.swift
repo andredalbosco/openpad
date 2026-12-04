@@ -4,6 +4,8 @@ import PDFKit
 struct BoardCameraState: Codable, Equatable {
     let center: CGPoint
     let zoom: CGFloat
+    // Positions saved before compact boards use the original 24-point page gap.
+    var compactPages: Bool? = nil
 
     fileprivate var isValid: Bool { center.x.isFinite && center.y.isFinite && zoom.isFinite && zoom > 0 }
 }
@@ -18,7 +20,7 @@ final class BoardDocument: UIDocument {
     }
 
     private struct Manifest: Codable {
-        var version = 1
+        var version = 2
         var outlines: [Data] = []
         var camera: BoardCameraState?
     }
@@ -32,6 +34,7 @@ final class BoardDocument: UIDocument {
     }
     @MainActor private var strokeEdits: [StrokeEdit] = []
     @MainActor var canUndoStroke: Bool { !strokeEdits.isEmpty || !strokes.isEmpty }
+    @MainActor var compactPages: Bool { manifest.version == 2 }
     @MainActor var camera: BoardCameraState? { manifest.camera }
     @MainActor var onReload: (() -> Void)?
 
@@ -98,8 +101,10 @@ final class BoardDocument: UIDocument {
         let index = url.appendingPathComponent(Self.manifestName)
         try Self.requireRegularFile(source)
         try Self.requireRegularFile(index)
-        let loaded = try PropertyListDecoder().decode(Manifest.self, from: Data(contentsOf: index))
-        guard loaded.version == 1, loaded.camera?.isValid != false else { throw CocoaError(.fileReadCorruptFile) }
+        var loaded = try PropertyListDecoder().decode(Manifest.self, from: Data(contentsOf: index))
+        guard (1...2).contains(loaded.version), loaded.camera?.isValid != false else { throw CocoaError(.fileReadCorruptFile) }
+        // Existing ink is stored in absolute board coordinates. Keep its page layout for the life of those marks.
+        if loaded.version == 1 && loaded.outlines.isEmpty { loaded.version = 2 }
         let paths = try loaded.outlines.map(BoardPath.decode)
         let document = try Self.openPDF(source)
         let wrapper = try FileWrapper(url: source, options: [])

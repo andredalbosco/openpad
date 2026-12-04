@@ -4,7 +4,10 @@ import UIKit
 final class BoardEditor: DocumentEditor {
     private let document: BoardDocument
     private lazy var canvas = BoardCanvas(document: document, cameraKey: positionKey + ".camera")
-    private let tool = UISegmentedControl(items: ["Pen", "Eraser"])
+    var onOpenShelf: ((String) -> Void)?
+    #if !targetEnvironment(macCatalyst)
+    private let sidebar = BoardSidebar()
+    #endif
     private var reader: SourceReader?
     private var needsInitialMode = true
     private var pageBeforeReading = 0
@@ -16,7 +19,30 @@ final class BoardEditor: DocumentEditor {
 
     required init?(coder: NSCoder) { fatalError("Use init(document:)") }
 
-    override func loadView() { view = canvas }
+    override func loadView() {
+        #if targetEnvironment(macCatalyst)
+        view = canvas
+        #else
+        let surface = UIView()
+        surface.backgroundColor = .systemBackground
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(canvas)
+        surface.addSubview(sidebar)
+        let safe = surface.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: safe.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: 66),
+            canvas.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            canvas.topAnchor.constraint(equalTo: surface.topAnchor),
+            canvas.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
+        ])
+        view = surface
+        #endif
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -32,22 +58,30 @@ final class BoardEditor: DocumentEditor {
         let zoomOut = UIAction(title: "Zoom Out", image: UIImage(systemName: "minus.magnifyingglass")) { [weak self] _ in
             self?.canvas.zoom(by: 1 / 1.5)
         }
+        let fitWidth = UIAction(title: "Fit Page Width", image: UIImage(systemName: "arrow.left.and.right")) { [weak self] _ in
+            self?.canvas.fitPageWidth()
+        }
         let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"),
-                                   menu: UIMenu(children: [jump, read, zoomIn, zoomOut]))
+                                   menu: UIMenu(children: [jump, read, fitWidth, zoomIn, zoomOut]))
         menu.accessibilityLabel = "Book options"
         let contents = UIBarButtonItem(image: UIImage(systemName: "list.bullet"), primaryAction: UIAction { [weak self] _ in
             self?.showContents()
         })
         contents.accessibilityLabel = "Contents and exercises"
-        #if targetEnvironment(macCatalyst)
         navigationItem.rightBarButtonItems = [menu, contents]
-        #else
-        tool.selectedSegmentIndex = 0
-        tool.addAction(UIAction { [weak self] _ in
+        #if !targetEnvironment(macCatalyst)
+        sidebar.onShelf = { [weak self] name in self?.onOpenShelf?(name) }
+        sidebar.onTool = { [weak self] erasing in
             guard let self else { return }
-            canvas.isErasing = tool.selectedSegmentIndex == 1
-        }, for: .valueChanged)
-        navigationItem.rightBarButtonItems = [menu, contents, undoButton, UIBarButtonItem(customView: tool)]
+            canvas.isErasing = erasing
+            updateControls()
+        }
+        sidebar.onUndo = { [weak self] in self?.undoStroke(nil) }
+        sidebar.onDots = { [weak self] in
+            guard let self else { return }
+            canvas.showsDots.toggle()
+            updateControls()
+        }
         #endif
         canvas.onStrokeCommitted = { [weak self] in self?.updateControls() }
         document.onReload = { [weak self] in
@@ -61,8 +95,10 @@ final class BoardEditor: DocumentEditor {
 
     override var hasUndo: Bool { document.canUndoStroke }
     override func setInkEnabled(_ enabled: Bool) {
-        tool.isEnabled = enabled
         canvas.inkEnabled = enabled
+        #if !targetEnvironment(macCatalyst)
+        sidebar.update(erasing: canvas.isErasing, enabled: enabled, canUndo: enabled && hasUndo, dots: canvas.showsDots)
+        #endif
     }
     override func finishStroke() { if isViewLoaded { canvas.finishStroke() } }
     override func removeLastStroke() {

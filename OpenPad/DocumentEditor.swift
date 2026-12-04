@@ -105,7 +105,8 @@ class DocumentEditor: UIViewController {
         updateControls()
     }
 
-    @objc private func done() { close(userFinished: true) }
+    @objc private func done() { returnToLibrary() }
+    func returnToLibrary() { close(userFinished: true) }
     func close() { close(userFinished: false) }
 
     private func close(userFinished: Bool) {

@@ -99,6 +99,9 @@ final class Browser: UIViewController {
     private let lastDocumentKey = "LastOpenDocumentBookmark"
     private let returnedToLibraryKey = "ReturnedToLibrary"
     private let library = UIStackView()
+    private let scroll = UIScrollView()
+    private var libraryChanges: DispatchSourceFileSystemObject?
+    private var requestedShelf: String?
     private weak var activePicker: UIDocumentPickerViewController?
     private var exportFolder: URL?
     private var pickingBoardSource = false
@@ -128,7 +131,6 @@ final class Browser: UIViewController {
         let stack = UIStackView(arrangedSubviews: [heading, library, actions])
         stack.axis = .vertical
         stack.spacing = 24
-        let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
@@ -145,6 +147,9 @@ final class Browser: UIViewController {
             stack.centerXAnchor.constraint(equalTo: scroll.contentLayoutGuide.centerXAnchor),
             stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -40), width
         ])
+        #if !targetEnvironment(macCatalyst)
+        watchForPapers()
+        #endif
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -155,18 +160,45 @@ final class Browser: UIViewController {
     func refreshLibrary() {
         guard isViewLoaded, let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         library.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
-                                                                  options: .skipsHiddenFiles)) ?? []
-        var books = files.filter { ["pdf", "openpad"].contains($0.pathExtension.lowercased()) }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        if let recent = lastDocumentURL(), !books.contains(where: { $0.standardizedFileURL == recent.standardizedFileURL }) {
+        func documents(in directory: URL) -> [URL] {
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                                      options: .skipsHiddenFiles)) ?? []
+            return files.filter { ["pdf", "openpad"].contains($0.pathExtension.lowercased()) }
+        }
+        func byTitle(_ lhs: URL, _ rhs: URL) -> Bool {
+            lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
+        }
+        var books = (documents(in: folder) + documents(in: folder.appendingPathComponent("Books"))).sorted(by: byTitle)
+        let papers = documents(in: folder.appendingPathComponent("Papers")).sorted(by: byTitle)
+        if let recent = lastDocumentURL(), !(books + papers).contains(where: {
+            $0.resolvingSymlinksInPath().standardizedFileURL.path == recent.resolvingSymlinksInPath().standardizedFileURL.path
+        }) {
             books.insert(recent, at: 0)
         }
-        library.isHidden = books.isEmpty
-        for url in books {
+        addShelf("Books", documents: books, icon: "book")
+        if let last = library.arrangedSubviews.last { library.setCustomSpacing(24, after: last) }
+        addShelf("Papers", documents: papers, icon: "doc.text")
+    }
+
+    private func addShelf(_ title: String, documents: [URL], icon: String) {
+        let heading = UILabel()
+        heading.text = title
+        heading.font = .preferredFont(forTextStyle: .title2)
+        heading.adjustsFontForContentSizeCategory = true
+        heading.accessibilityTraits.insert(.header)
+        library.addArrangedSubview(heading)
+        if documents.isEmpty {
+            let empty = UILabel()
+            empty.text = "No \(title.lowercased()) yet"
+            empty.font = .preferredFont(forTextStyle: .body)
+            empty.adjustsFontForContentSizeCategory = true
+            empty.textColor = .secondaryLabel
+            library.addArrangedSubview(empty)
+        }
+        for url in documents {
             var style = UIButton.Configuration.tinted()
             style.title = url.deletingPathExtension().lastPathComponent
-            style.image = UIImage(systemName: url.pathExtension.lowercased() == "openpad" ? "book" : "doc")
+            style.image = UIImage(systemName: icon)
             style.imagePadding = 12
             style.buttonSize = .large
             let button = UIButton(configuration: style, primaryAction: UIAction { [weak self] _ in self?.openDocument(url) })
@@ -174,6 +206,37 @@ final class Browser: UIViewController {
             library.addArrangedSubview(button)
         }
     }
+
+    private func revealShelf(_ title: String) {
+        guard let heading = library.arrangedSubviews.compactMap({ $0 as? UILabel }).first(where: { $0.text == title }) else { return }
+        view.layoutIfNeeded()
+        let top = -scroll.adjustedContentInset.top
+        let bottom = max(top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+        let y = heading.convert(heading.bounds, to: scroll).minY + top - 8
+        scroll.setContentOffset(CGPoint(x: 0, y: min(bottom, max(top, y))), animated: false)
+        UIAccessibility.post(notification: .layoutChanged, argument: heading)
+    }
+
+    // The Mac helper sends each PDF into a private transfer folder, then creates a ready marker.
+    // Publishing the board on-device keeps incomplete transfers out of Files and the library.
+    private func watchForPapers() {
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let descriptor = open(folder.path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        let queue = DispatchQueue(label: "OpenPad.paper-imports", qos: .utility)
+        let changes = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: queue)
+        let refresh = { [weak self] in
+            PaperImport.receive(in: folder)
+            DispatchQueue.main.async { [weak self] in self?.refreshLibrary() }
+        }
+        changes.setEventHandler(handler: refresh)
+        changes.setCancelHandler { close(descriptor) }
+        libraryChanges = changes
+        changes.activate()
+        queue.async(execute: refresh)
+    }
+
+    deinit { libraryChanges?.cancel() }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -272,7 +335,13 @@ final class Browser: UIViewController {
             requestedURL = nil
             let editor: DocumentEditor
             if let board = doc as? BoardDocument {
-                editor = BoardEditor(document: board)
+                let boardEditor = BoardEditor(document: board)
+                boardEditor.onOpenShelf = { [weak self, weak boardEditor] shelf in
+                    guard let self, let boardEditor, !boardEditor.closing else { return }
+                    self.requestedShelf = shelf
+                    boardEditor.returnToLibrary()
+                }
+                editor = boardEditor
             } else {
                 let pdf = Editor(document: doc as! PadDocument)
                 pdf.makeBoard = { [weak self, weak pdf] in
@@ -289,6 +358,8 @@ final class Browser: UIViewController {
             editor.onClosed = { [weak self, weak editor] in
                 guard let self, self.editor === editor else { return }
                 self.editor = nil
+                if let shelf = self.requestedShelf, self.requestedURL == nil { self.revealShelf(shelf) }
+                self.requestedShelf = nil
                 self.openRequestedDocument()
             }
             let nav = UINavigationController(rootViewController: editor)
@@ -296,6 +367,36 @@ final class Browser: UIViewController {
             present(nav, animated: true) { [weak self] in
                 self?.opening = false
                 self?.openRequestedDocument()
+            }
+        }
+    }
+}
+
+private enum PaperImport {
+    static func receive(in documents: URL) {
+        let files = FileManager.default
+        let prefix = ".openpad-paper-"
+        let items = (try? files.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
+        for marker in items where marker.pathExtension == "ready" {
+            let name = marker.deletingPathExtension().lastPathComponent
+            guard name.hasPrefix(prefix), UUID(uuidString: String(name.dropFirst(prefix.count))) != nil else { continue }
+            let transfer = documents.appendingPathComponent(name, isDirectory: true)
+            if !files.fileExists(atPath: transfer.path) {
+                try? files.removeItem(at: marker)
+                continue
+            }
+            guard let entries = try? files.contentsOfDirectory(at: transfer, includingPropertiesForKeys: nil),
+                  entries.count == 1, let pdf = entries.first, pdf.pathExtension.lowercased() == "pdf" else { continue }
+            let shelf = documents.appendingPathComponent("Papers", isDirectory: true)
+            let board = shelf.appendingPathComponent(pdf.deletingPathExtension().lastPathComponent).appendingPathExtension("openpad")
+            do {
+                try files.createDirectory(at: shelf, withIntermediateDirectories: true)
+                if !files.fileExists(atPath: board.path) { try BoardDocument.create(fromPDF: pdf, at: board) }
+                try files.removeItem(at: transfer)
+                try files.removeItem(at: marker)
+            } catch {
+                // Retain the completed transfer for another attempt after a transient file or space error.
+                NSLog("OpenPad could not import a transferred paper: %@", error.localizedDescription)
             }
         }
     }
