@@ -42,6 +42,10 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     }
 
     private func updateTool() {
+        if !inkEnabled, lastErasePoint != nil {
+            lastErasePoint = nil
+            refreshInk()
+        }
         input.isEnabled = inkEnabled && !isErasing
         eraser.isEnabled = inkEnabled && isErasing
     }
