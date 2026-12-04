@@ -90,12 +90,7 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
         self.surfaceAt = surfaceAt
         super.init(target: nil, action: nil)
         allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        #if targetEnvironment(macCatalyst)
-        allowedTouchTypes.append(NSNumber(value: UITouch.TouchType.indirectPointer.rawValue))
-        cancelsTouchesInView = true
-        #else
         cancelsTouchesInView = false
-        #endif
         delaysTouchesBegan = false
         delaysTouchesEnded = false
         delegate = self
@@ -119,17 +114,8 @@ final class InkInput: UIGestureRecognizer, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // A primary-button drag on the page draws without also selecting text or panning.
-        stroke?.touch?.type != .indirectPointer
+        true
     }
-
-    #if targetEnvironment(macCatalyst)
-    override func shouldReceive(_ event: UIEvent) -> Bool {
-        guard event.type == .touches else { return false }
-        if event.allTouches?.contains(where: { $0.type == .pencil }) == true { return true }
-        return event.buttonMask == .primary && !event.modifierFlags.contains(.control)
-    }
-    #endif
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)

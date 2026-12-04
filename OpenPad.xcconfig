@@ -1,0 +1,4 @@
+// To install successful device builds, put your own values in OpenPad.local.xcconfig:
+// DEVELOPMENT_TEAM[sdk=iphoneos*] = your development team ID
+// OPENPAD_INSTALL_DEVICE[sdk=iphoneos*] = your iPad's hardware UDID
+#include? "OpenPad.local.xcconfig"

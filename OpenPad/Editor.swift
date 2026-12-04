@@ -12,6 +12,8 @@ final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
     })
     private var overlays: [ObjectIdentifier: PageInkPreview] = [:]
     private var activePreview: (page: PDFPage, path: CGPath)?
+    private var pendingPosition: PDFReadingPosition?
+    private var appeared = false
     private var undoStack: [(PDFPage, PDFAnnotation)] = []
     init(document: PadDocument) {
         self.document = document
@@ -24,10 +26,14 @@ final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        #if targetEnvironment(macCatalyst)
+        navigationItem.rightBarButtonItems = []
+        #else
         let board = UIBarButtonItem(title: "Make Board…", primaryAction: UIAction { [weak self] _ in
             self?.makeBoard?()
         })
         navigationItem.rightBarButtonItems = [undoButton, board]
+        #endif
         pdfView.pageOverlayViewProvider = self
         pdfView.displayMode = .singlePageContinuous
         pdfView.displayDirection = .vertical
@@ -43,7 +49,7 @@ final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
     }
 
     private func addStroke(_ path: CGPath, to page: PDFPage) {
-        guard page.document === document.pdf,
+        guard canEdit, page.document === document.pdf,
               let annotation = InkAnnotation.add(path: path, to: page) else { return }
         undoStack.append((page, annotation))
         document.updateChangeCount(.done)
@@ -54,11 +60,30 @@ final class Editor: DocumentEditor, PDFPageOverlayViewProvider {
         input.finish()
         activePreview = nil
         undoStack.removeAll()
+        pendingPosition = (appeared ? PDFReadingPosition(in: pdfView) : nil) ?? savedPDFPosition
         pdfView.document = document.pdf
+        if appeared { restorePosition() }
         updateControls()
     }
 
-    override var allowsEditing: Bool { document.pdf.allowsCommenting && !document.pdf.isEncrypted }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared = true
+        restorePosition()
+    }
+
+    private func restorePosition() {
+        guard let pendingPosition else { return }
+        self.pendingPosition = nil
+        pendingPosition.restore(in: pdfView)
+    }
+
+    override func checkpoint() {
+        super.checkpoint()
+        if appeared, let position = PDFReadingPosition(in: pdfView) { savedPDFPosition = position }
+    }
+
+    override var allowsEditing: Bool { super.allowsEditing && document.pdf.allowsCommenting && !document.pdf.isEncrypted }
     override var hasUndo: Bool { !undoStack.isEmpty }
     override func setInkEnabled(_ enabled: Bool) { input.isEnabled = enabled }
     override func finishStroke() { if isViewLoaded { input.finish() } }

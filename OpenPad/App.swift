@@ -12,14 +12,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .main else { return }
-        let new = UIKeyCommand(title: "New PDF…", action: #selector(newPDF), input: "n", modifierFlags: .command)
-        let board = UIKeyCommand(title: "Board from PDF…", action: #selector(boardFromPDF), input: "n", modifierFlags: [.command, .shift])
         let open = UIKeyCommand(title: "Open…", action: #selector(choosePDF), input: "o", modifierFlags: .command)
-        let save = UIKeyCommand(title: "Save", action: #selector(DocumentEditor.saveDocument(_:)), input: "s", modifierFlags: .command)
-        let undo = UIKeyCommand(title: "Undo Stroke", action: #selector(DocumentEditor.undoStroke(_:)), input: "z", modifierFlags: .command)
-        builder.replaceChildren(ofMenu: .open) { _ in [new, board, open] }
-        builder.replaceChildren(ofMenu: .document) { _ in [save] }
-        builder.replaceChildren(ofMenu: .undoRedo) { _ in [undo] }
+        builder.replaceChildren(ofMenu: .open) { _ in [open] }
+        builder.remove(menu: .document)
+        builder.remove(menu: .undoRedo)
     }
 
     private var waitingForWindow: ((Browser) -> Void)?
@@ -41,8 +37,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         action?(browser)
     }
 
-    @objc private func boardFromPDF() { useBrowser { $0.chooseBoardSource() } }
-    @objc private func newPDF() { useBrowser { $0.newPDF() } }
     @objc private func choosePDF() { useBrowser { $0.choosePDF() } }
     #endif
 }
@@ -56,23 +50,24 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: scene)
         window.rootViewController = browser
         self.window = window
-        window.makeKeyAndVisible()
         if let url = options.urlContexts.first?.url { browser.openExternalURL(url) }
+        window.makeKeyAndVisible()
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
         if let url = contexts.first?.url { browser.openExternalURL(url) }
     }
 
-    #if targetEnvironment(macCatalyst)
     func sceneDidBecomeActive(_ scene: UIScene) {
+        if browser.editor == nil { browser.refreshLibrary() }
+        #if targetEnvironment(macCatalyst)
         (UIApplication.shared.delegate as? AppDelegate)?.windowBecameActive(browser)
+        #endif
     }
-    #endif
 
     func sceneWillResignActive(_ scene: UIScene) {
         guard let editor = browser.editor else { return }
-        editor.finishStroke()
+        editor.checkpoint()
         if editor.file.hasUnsavedChanges { editor.file.autosave(completionHandler: nil) }
     }
 
@@ -100,6 +95,10 @@ final class Browser: UIViewController {
     private(set) weak var editor: DocumentEditor?
     private var opening = false
     private var requestedURL: URL?
+    private var awaitingFirstAppearance = true
+    private let lastDocumentKey = "LastOpenDocumentBookmark"
+    private let returnedToLibraryKey = "ReturnedToLibrary"
+    private let library = UIStackView()
     private weak var activePicker: UIDocumentPickerViewController?
     private var exportFolder: URL?
     private var pickingBoardSource = false
@@ -107,19 +106,107 @@ final class Browser: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        let board = UIButton(configuration: .borderedProminent(), primaryAction: UIAction(title: "Board from PDF…") { [weak self] _ in self?.chooseBoardSource() })
-        let new = UIButton(configuration: .bordered(), primaryAction: UIAction(title: "New PDF…") { [weak self] _ in self?.newPDF() })
-        let open = UIButton(configuration: .bordered(), primaryAction: UIAction(title: "Open PDF or Board…") { [weak self] _ in self?.choosePDF() })
-        let actions = UIStackView(arrangedSubviews: [board, open, new])
+        let heading = UILabel()
+        heading.text = "OpenPad"
+        heading.font = .preferredFont(forTextStyle: .largeTitle)
+        heading.adjustsFontForContentSizeCategory = true
+        heading.accessibilityTraits.insert(.header)
+        library.axis = .vertical
+        library.spacing = 8
+        let actions = UIStackView()
         actions.axis = .vertical
-        actions.distribution = .fillEqually
-        actions.spacing = 12
-        actions.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(actions)
-        NSLayoutConstraint.activate([actions.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-                                     actions.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                                     new.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-                                     open.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)])
+        actions.spacing = 10
+        let open = UIButton(configuration: .bordered(), primaryAction: UIAction(title: "Open PDF or Board…") { [weak self] _ in self?.choosePDF() })
+        actions.addArrangedSubview(open)
+        #if !targetEnvironment(macCatalyst)
+        let board = UIButton(configuration: .bordered(), primaryAction: UIAction(title: "Board from PDF…") { [weak self] _ in self?.chooseBoardSource() })
+        let new = UIButton(configuration: .bordered(), primaryAction: UIAction(title: "New PDF…") { [weak self] _ in self?.newPDF() })
+        actions.addArrangedSubview(board)
+        actions.addArrangedSubview(new)
+        #endif
+        for action in actions.arrangedSubviews { action.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
+        let stack = UIStackView(arrangedSubviews: [heading, library, actions])
+        stack.axis = .vertical
+        stack.spacing = 24
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(stack)
+        let area = view.safeAreaLayoutGuide
+        let width = stack.widthAnchor.constraint(equalToConstant: 480)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: area.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: area.topAnchor), scroll.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+            scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 40),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.centerXAnchor.constraint(equalTo: scroll.contentLayoutGuide.centerXAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -40), width
+        ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshLibrary()
+    }
+
+    func refreshLibrary() {
+        guard isViewLoaded, let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        library.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
+                                                                  options: .skipsHiddenFiles)) ?? []
+        var books = files.filter { ["pdf", "openpad"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        if let recent = lastDocumentURL(), !books.contains(where: { $0.standardizedFileURL == recent.standardizedFileURL }) {
+            books.insert(recent, at: 0)
+        }
+        library.isHidden = books.isEmpty
+        for url in books {
+            var style = UIButton.Configuration.tinted()
+            style.title = url.deletingPathExtension().lastPathComponent
+            style.image = UIImage(systemName: url.pathExtension.lowercased() == "openpad" ? "book" : "doc")
+            style.imagePadding = 12
+            style.buttonSize = .large
+            let button = UIButton(configuration: style, primaryAction: UIAction { [weak self] _ in self?.openDocument(url) })
+            button.contentHorizontalAlignment = .leading
+            library.addArrangedSubview(button)
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard awaitingFirstAppearance else { return }
+        awaitingFirstAppearance = false
+        if requestedURL != nil {
+            openRequestedDocument()
+        } else if !UserDefaults.standard.bool(forKey: returnedToLibraryKey) {
+            requestedURL = lastDocumentURL()
+            openRequestedDocument(restoring: true)
+        }
+    }
+
+    private func lastDocumentURL() -> URL? {
+        guard let bookmark = UserDefaults.standard.data(forKey: lastDocumentKey) else { return nil }
+        var stale = false
+        #if targetEnvironment(macCatalyst)
+        let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
+        #else
+        let options: URL.BookmarkResolutionOptions = [.withoutUI]
+        #endif
+        return try? URL(resolvingBookmarkData: bookmark, options: options, relativeTo: nil, bookmarkDataIsStale: &stale)
+    }
+
+    private func rememberOpenDocument(_ url: URL) {
+        #if targetEnvironment(macCatalyst)
+        let options: URL.BookmarkCreationOptions = [.withSecurityScope]
+        #else
+        let options: URL.BookmarkCreationOptions = []
+        #endif
+        let bookmark = try? url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+        UserDefaults.standard.set(bookmark, forKey: lastDocumentKey)
+        UserDefaults.standard.set(false, forKey: returnedToLibraryKey)
     }
 
     private func blankPDF() throws -> URL {
@@ -133,6 +220,10 @@ final class Browser: UIViewController {
 
     func openExternalURL(_ url: URL) {
         // Files, Finder, and the open panel supply an accessible URL; UIDocument manages its security scope.
+        if awaitingFirstAppearance {
+            requestedURL = url
+            return
+        }
         if let picker = activePicker {
             requestedURL = url
             dismissPicker(picker)
@@ -146,7 +237,7 @@ final class Browser: UIViewController {
         openRequestedDocument()
     }
 
-    private func openRequestedDocument() {
+    private func openRequestedDocument(restoring: Bool = false) {
         guard !opening, let url = requestedURL else { return }
         if let editor {
             if !editor.closing && editor.file.fileURL.standardizedFileURL == url.standardizedFileURL {
@@ -165,8 +256,10 @@ final class Browser: UIViewController {
             if !ok {
                 opening = false
                 if requestedURL != nil { openRequestedDocument() }
-                else if isBoard { showError("Couldn’t open the board", message: "Check that the OpenPad board and its book are available in Files.") }
-                else { showError("Couldn’t open the PDF", message: "OpenPad needs an unlocked PDF with at least one page.") }
+                else if !restoring {
+                    if isBoard { showError("Couldn’t open the board", message: "Check that the OpenPad board and its book are available in Files.") }
+                    else { showError("Couldn’t open the PDF", message: "OpenPad needs an unlocked PDF with at least one page.") }
+                }
                 return
             }
             if let next = requestedURL, next.standardizedFileURL != url.standardizedFileURL {
@@ -188,6 +281,11 @@ final class Browser: UIViewController {
                 editor = pdf
             }
             self.editor = editor
+            self.rememberOpenDocument(url)
+            editor.onDone = { [weak self] in
+                guard let self else { return }
+                UserDefaults.standard.set(true, forKey: self.returnedToLibraryKey)
+            }
             editor.onClosed = { [weak self, weak editor] in
                 guard let self, self.editor === editor else { return }
                 self.editor = nil

@@ -4,6 +4,7 @@ import UIKit
 /// Pages and ink share a top-down world measured in PDF points.
 final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private let document: BoardDocument
+    private let cameraKey: String
     private var pageSource: PDFDocument?
     private var pages: [CGRect] = []
     private var tiles: [Int: BoardPageTiles] = [:]
@@ -18,26 +19,36 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private var pinchAnchor = CGPoint.zero
     private let pan = UIPanGestureRecognizer()
     private let pinch = UIPinchGestureRecognizer()
+    private let eraser = UILongPressGestureRecognizer()
+    private var lastErasePoint: CGPoint?
     private lazy var input = InkInput(boardView: self, worldPoint: { [weak self] p in
         self?.worldPoint(p) ?? p
     }, zoom: { [weak self] in self?.scale ?? 1 }, preview: { [weak self] path in
         self?.livePath = path
         self?.displayLiveInk()
     }, commit: { [weak self] path in
-        guard let self, self.pageSource === self.document.pdf else { return }
+        guard let self, self.inkEnabled, self.pageSource === self.document.pdf else { return }
         self.document.appendStroke(path)
         self.savedInk.append(path)
         self.onStrokeCommitted?()
     })
 
     var onStrokeCommitted: (() -> Void)?
-    var inkEnabled: Bool {
-        get { input.isEnabled }
-        set { input.isEnabled = newValue }
+    var isErasing = false {
+        didSet { finishStroke(); updateTool() }
+    }
+    var inkEnabled = false {
+        didSet { updateTool() }
     }
 
-    init(document: BoardDocument) {
+    private func updateTool() {
+        input.isEnabled = inkEnabled && !isErasing
+        eraser.isEnabled = inkEnabled && isErasing
+    }
+
+    init(document: BoardDocument, cameraKey: String) {
         self.document = document
+        self.cameraKey = cameraKey
         super.init(frame: .zero)
         backgroundColor = UIColor(white: 0.94, alpha: 1)
         clipsToBounds = true
@@ -51,6 +62,9 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         layer.addSublayer(liveInk)
 
         pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        #if targetEnvironment(macCatalyst)
+        pan.allowedTouchTypes.append(NSNumber(value: UITouch.TouchType.indirectPointer.rawValue))
+        #endif
         pan.allowedScrollTypesMask = .all
         pan.addTarget(self, action: #selector(panned(_:)))
         pinch.addTarget(self, action: #selector(pinched(_:)))
@@ -58,7 +72,11 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         pinch.delegate = self
         addGestureRecognizer(pan)
         addGestureRecognizer(pinch)
-        _ = input
+        eraser.minimumPressDuration = 0
+        eraser.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        eraser.addTarget(self, action: #selector(erased(_:)))
+        addGestureRecognizer(eraser)
+        updateTool()
         reload()
     }
 
@@ -66,6 +84,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
 
     func reload() {
         input.finish()
+        lastErasePoint = nil
         livePath = nil
         tiles.values.forEach { $0.removeFromSuperlayer() }
         tiles.removeAll()
@@ -96,8 +115,14 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
             return frame
         }
         cameraChanged = false
-        needsInitialFit = document.camera == nil
-        if let position = document.camera {
+        var camera = document.camera
+        #if targetEnvironment(macCatalyst)
+        if let data = UserDefaults.standard.data(forKey: cameraKey),
+           let local = try? PropertyListDecoder().decode(BoardCameraState.self, from: data),
+           local.center.x.isFinite, local.center.y.isFinite, local.zoom.isFinite, local.zoom > 0 { camera = local }
+        #endif
+        needsInitialFit = camera == nil
+        if let position = camera {
             cameraCenter = position.center
             scale = limitedZoom(position.zoom)
         }
@@ -109,7 +134,33 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
 
     func finishStroke() {
         input.finish()
+        finishErase()
         rememberCamera()
+    }
+
+    @objc private func erased(_ gesture: UILongPressGestureRecognizer) {
+        guard inkEnabled, isErasing else { return }
+        switch gesture.state {
+        case .began, .changed, .ended:
+            if gesture.state != .began && lastErasePoint == nil { return }
+            let point = worldPoint(gesture.location(in: self))
+            savedInk.hideStrokes(from: lastErasePoint ?? point, to: point, radius: 8 / scale)
+            lastErasePoint = point
+            if gesture.state == .ended { finishErase() }
+        case .cancelled, .failed:
+            lastErasePoint = nil
+            refreshInk()
+        default: break
+        }
+    }
+
+    private func finishErase() {
+        guard lastErasePoint != nil else { return }
+        lastErasePoint = nil
+        guard !savedInk.hiddenStrokes.isEmpty else { return }
+        document.eraseStrokes(at: savedInk.hiddenStrokes)
+        refreshInk()
+        onStrokeCommitted?()
     }
 
     override func layoutSubviews() {
@@ -184,7 +235,12 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
 
     private func rememberCamera() {
         if cameraChanged {
-            document.saveCamera(BoardCameraState(center: cameraCenter, zoom: scale))
+            let position = BoardCameraState(center: cameraCenter, zoom: scale)
+            #if targetEnvironment(macCatalyst)
+            if let data = try? PropertyListEncoder().encode(position) { UserDefaults.standard.set(data, forKey: cameraKey) }
+            #else
+            document.saveCamera(position)
+            #endif
             cameraChanged = false
         }
     }
@@ -329,10 +385,12 @@ private final class BoardPageTiles: CATiledLayer {
 
 private final class BoardInkView: UIView {
     private var strokes: [(path: CGPath, bounds: CGRect)] = []
+    private(set) var hiddenStrokes = IndexSet()
     private var centerPoint = CGPoint.zero
     private var scale: CGFloat = 1
 
     func replace(with paths: [CGPath]) {
+        hiddenStrokes.removeAll()
         strokes = paths.map { ($0, $0.boundingBoxOfPath) }
         setNeedsDisplay()
     }
@@ -341,6 +399,26 @@ private final class BoardInkView: UIView {
         let box = path.boundingBoxOfPath
         strokes.append((path, box))
         setNeedsDisplay(box.applying(worldTransform).insetBy(dx: -1, dy: -1))
+    }
+
+    func hideStrokes(from start: CGPoint, to end: CGPoint, radius: CGFloat) {
+        let eraser: CGPath
+        if start == end {
+            let circle = CGRect(x: start.x - radius, y: start.y - radius, width: radius * 2, height: radius * 2)
+            eraser = CGPath(ellipseIn: circle, transform: nil)
+        } else {
+            let line = CGMutablePath()
+            line.move(to: start)
+            line.addLine(to: end)
+            eraser = line.copy(strokingWithWidth: 2 * radius, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        }
+        let bounds = eraser.boundingBoxOfPath
+        for (index, stroke) in strokes.enumerated() where !hiddenStrokes.contains(index) && bounds.intersects(stroke.bounds) {
+            if eraser.intersects(stroke.path) {
+                hiddenStrokes.insert(index)
+                setNeedsDisplay(stroke.bounds.applying(worldTransform).insetBy(dx: -1, dy: -1))
+            }
+        }
     }
 
     func setCamera(center: CGPoint, scale: CGFloat) {
@@ -360,7 +438,7 @@ private final class BoardInkView: UIView {
         let visible = rect.applying(camera.inverted())
         ctx.concatenate(camera)
         ctx.setFillColor(gray: 0, alpha: 1)
-        for stroke in strokes where visible.intersects(stroke.bounds) {
+        for (index, stroke) in strokes.enumerated() where visible.intersects(stroke.bounds) && !hiddenStrokes.contains(index) {
             ctx.addPath(stroke.path)
             ctx.fillPath()
         }

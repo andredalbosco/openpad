@@ -11,6 +11,11 @@ struct BoardCameraState: Codable, Equatable {
 final class BoardDocument: UIDocument {
     private static let sourceName = "source.pdf"
     private static let manifestName = "board.plist"
+    private static let studyName = "study.json"
+
+    private struct StudyIndex: Decodable {
+        let exercises: [BookExercise]
+    }
 
     private struct Manifest: Codable {
         var version = 1
@@ -19,12 +24,20 @@ final class BoardDocument: UIDocument {
     }
 
     @MainActor private(set) var pdf = PDFDocument()
+    @MainActor private(set) var exercises: [BookExercise] = []
     @MainActor private(set) var strokes: [CGPath] = []
+    private enum StrokeEdit {
+        case draw
+        case erase([(index: Int, path: CGPath, data: Data)])
+    }
+    @MainActor private var strokeEdits: [StrokeEdit] = []
+    @MainActor var canUndoStroke: Bool { !strokeEdits.isEmpty || !strokes.isEmpty }
     @MainActor var camera: BoardCameraState? { manifest.camera }
     @MainActor var onReload: (() -> Void)?
 
     @MainActor private var manifest = Manifest()
     @MainActor private var sourceWrapper: FileWrapper?
+    @MainActor private var studyWrapper: FileWrapper?
 
     /// Import once into a sibling staging directory, so an unsuccessful import leaves no partial board.
     static func create(fromPDF source: URL, at destination: URL) throws {
@@ -90,11 +103,25 @@ final class BoardDocument: UIDocument {
         let paths = try loaded.outlines.map(BoardPath.decode)
         let document = try Self.openPDF(source)
         let wrapper = try FileWrapper(url: source, options: [])
+        let studyURL = url.appendingPathComponent(Self.studyName)
+        var study: FileWrapper?
+        var exercises: [BookExercise] = []
+        if FileManager.default.fileExists(atPath: studyURL.path) {
+            try Self.requireRegularFile(studyURL)
+            let file = try FileWrapper(url: studyURL, options: .immediate)
+            study = file
+            if let data = file.regularFileContents, let index = try? JSONDecoder().decode(StudyIndex.self, from: data) {
+                exercises = index.exercises.filter { (1...document.pageCount).contains($0.page) && !$0.title.isEmpty }
+            }
+        }
         onModelQueue {
             self.pdf = document
             self.strokes = paths
+            self.strokeEdits.removeAll()
             self.manifest = loaded
             self.sourceWrapper = wrapper
+            self.studyWrapper = study
+            self.exercises = exercises
             self.onReload?()
         }
     }
@@ -102,10 +129,12 @@ final class BoardDocument: UIDocument {
     // The returned directory and manifest are a new snapshot. The original source wrapper
     // retains its filename so the coordinated package writer can hard-link the unchanged PDF.
     override func contents(forType typeName: String) throws -> Any {
-        let (source, snapshot) = onModelQueue { (self.sourceWrapper, self.manifest) }
+        let (source, snapshot, study) = onModelQueue { (self.sourceWrapper, self.manifest, self.studyWrapper) }
         guard let source else { throw CocoaError(.fileWriteUnknown) }
         let index = FileWrapper(regularFileWithContents: try Self.encode(snapshot))
-        return FileWrapper(directoryWithFileWrappers: [Self.sourceName: source, Self.manifestName: index])
+        var files = [Self.sourceName: source, Self.manifestName: index]
+        files[Self.studyName] = study
+        return FileWrapper(directoryWithFileWrappers: files)
     }
 
     private func onModelQueue<T>(_ action: @MainActor () -> T) -> T {
@@ -117,14 +146,33 @@ final class BoardDocument: UIDocument {
         guard let outline = path.copy(), let data = BoardPath.encode(outline) else { return }
         strokes.append(outline)
         manifest.outlines.append(data)
+        strokeEdits.append(.draw)
+        updateChangeCount(.done)
+    }
+
+    @MainActor func eraseStrokes(at indices: IndexSet) {
+        guard let last = indices.last, strokes.indices.contains(last) else { return }
+        let removed = indices.map { (index: $0, path: strokes[$0], data: manifest.outlines[$0]) }
+        for index in indices.reversed() {
+            strokes.remove(at: index)
+            manifest.outlines.remove(at: index)
+        }
+        strokeEdits.append(.erase(removed))
         updateChangeCount(.done)
     }
 
     @MainActor func undoStroke() {
-        guard !strokes.isEmpty else { return }
-        strokes.removeLast()
-        manifest.outlines.removeLast()
-        // Removing a persisted stroke is also a new document edit.
+        guard canUndoStroke else { return }
+        if case .erase(let removed) = strokeEdits.popLast() {
+            for stroke in removed {
+                strokes.insert(stroke.path, at: stroke.index)
+                manifest.outlines.insert(stroke.data, at: stroke.index)
+            }
+        } else {
+            // With no session history, Undo still removes the newest persisted stroke.
+            strokes.removeLast()
+            manifest.outlines.removeLast()
+        }
         updateChangeCount(.done)
     }
 

@@ -3,8 +3,10 @@ import UIKit
 
 final class BoardEditor: DocumentEditor {
     private let document: BoardDocument
-    private lazy var canvas = BoardCanvas(document: document)
-    private var reader: PDFView?
+    private lazy var canvas = BoardCanvas(document: document, cameraKey: positionKey + ".camera")
+    private let tool = UISegmentedControl(items: ["Pen", "Eraser"])
+    private var reader: SourceReader?
+    private var needsInitialMode = true
     private var pageBeforeReading = 0
 
     init(document: BoardDocument) {
@@ -33,23 +35,49 @@ final class BoardEditor: DocumentEditor {
         let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"),
                                    menu: UIMenu(children: [jump, read, zoomIn, zoomOut]))
         menu.accessibilityLabel = "Book options"
-        navigationItem.rightBarButtonItems = [undoButton, menu]
+        let contents = UIBarButtonItem(image: UIImage(systemName: "list.bullet"), primaryAction: UIAction { [weak self] _ in
+            self?.showContents()
+        })
+        contents.accessibilityLabel = "Contents and exercises"
+        #if targetEnvironment(macCatalyst)
+        navigationItem.rightBarButtonItems = [menu, contents]
+        #else
+        tool.selectedSegmentIndex = 0
+        tool.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            canvas.isErasing = tool.selectedSegmentIndex == 1
+        }, for: .valueChanged)
+        navigationItem.rightBarButtonItems = [menu, contents, undoButton, UIBarButtonItem(customView: tool)]
+        #endif
         canvas.onStrokeCommitted = { [weak self] in self?.updateControls() }
         document.onReload = { [weak self] in
             guard let self else { return }
             self.canvas.reload()
-            self.reader?.document = self.document.pdf
+            self.reader?.reload(document: self.document.pdf)
             self.updateControls()
         }
         updateControls()
     }
 
-    override var hasUndo: Bool { !document.strokes.isEmpty }
-    override func setInkEnabled(_ enabled: Bool) { canvas.inkEnabled = enabled }
+    override var hasUndo: Bool { document.canUndoStroke }
+    override func setInkEnabled(_ enabled: Bool) {
+        tool.isEnabled = enabled
+        canvas.inkEnabled = enabled
+    }
     override func finishStroke() { if isViewLoaded { canvas.finishStroke() } }
     override func removeLastStroke() {
         document.undoStroke()
         canvas.refreshInk()
+    }
+
+    private func showContents() {
+        finishStroke()
+        let contents = BookNavigation(pdf: document.pdf, exercises: document.exercises) { [weak self] pageIndex in
+            self?.canvas.goToPage(pageIndex)
+        }
+        let sheet = UINavigationController(rootViewController: contents)
+        sheet.modalPresentationStyle = .formSheet
+        present(sheet, animated: true)
     }
 
     private func choosePage() {
@@ -76,24 +104,36 @@ final class BoardEditor: DocumentEditor {
     }
 
     // PDFView supplies native text selection and links for the embedded source book.
-    private func showReader() {
+    private func showReader(position: PDFReadingPosition? = nil, animated: Bool = true) {
         guard let navigationController, reader == nil else { return }
         finishStroke()
         pageBeforeReading = canvas.currentPageIndex
-        let controller = SourceReader(document: document.pdf, startPage: pageBeforeReading)
-        reader = controller.pdfView
-        navigationController.pushViewController(controller, animated: true)
+        let controller = SourceReader(document: document.pdf, startPage: pageBeforeReading, position: position)
+        reader = controller
+        navigationController.pushViewController(controller, animated: animated)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if let reader {
-            if let page = reader.currentPage {
+        if needsInitialMode {
+            needsInitialMode = false
+            if let position = savedPDFPosition { showReader(position: position, animated: false) }
+            return
+        }
+        // A dismissed picker can also make this controller appear; only handle an actual pop.
+        if let reader, navigationController?.topViewController === self {
+            if let page = reader.pdfView.currentPage {
                 let index = document.pdf.index(for: page)
                 if index != pageBeforeReading && index < document.pdf.pageCount { canvas.goToPage(index) }
             }
             self.reader = nil
+            savedPDFPosition = nil
         }
+    }
+
+    override func checkpoint() {
+        super.checkpoint()
+        if let position = reader?.position { savedPDFPosition = position }
     }
 }
 
@@ -101,10 +141,14 @@ final class BoardEditor: DocumentEditor {
 private final class SourceReader: UIViewController {
     let pdfView = PDFView()
     private let startPage: Int
-    private var needsInitialPage = true
+    private var pendingPosition: PDFReadingPosition?
+    private var appeared = false
 
-    init(document: PDFDocument, startPage: Int) {
+    var position: PDFReadingPosition? { appeared ? PDFReadingPosition(in: pdfView) : pendingPosition }
+
+    init(document: PDFDocument, startPage: Int, position: PDFReadingPosition?) {
         self.startPage = startPage
+        self.pendingPosition = position
         super.init(nibName: nil, bundle: nil)
         title = "Source PDF"
         pdfView.displayMode = .singlePageContinuous
@@ -115,12 +159,27 @@ private final class SourceReader: UIViewController {
     required init?(coder: NSCoder) { fatalError("Use init(document:startPage:)") }
     override func loadView() { view = pdfView }
 
+    func reload(document: PDFDocument) {
+        pendingPosition = position
+        pdfView.document = document
+        if appeared { restorePosition() }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard needsInitialPage, let page = pdfView.document?.page(at: startPage) else { return }
-        needsInitialPage = false
+        guard !appeared else { return }
+        appeared = true
+        restorePosition()
+    }
+
+    private func restorePosition() {
         pdfView.autoScales = true
-        pdfView.layoutDocumentView()
-        pdfView.go(to: page)
+        if let pendingPosition {
+            pendingPosition.restore(in: pdfView)
+            self.pendingPosition = nil
+        } else if let page = pdfView.document?.page(at: startPage) {
+            pdfView.layoutDocumentView()
+            pdfView.go(to: page)
+        }
     }
 }

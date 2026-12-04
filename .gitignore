@@ -6,3 +6,6 @@ build/
 
 # Local research notes
 /PDF-Integration.md
+
+# Local iPad target and development signing team
+/OpenPad.local.xcconfig
