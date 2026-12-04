@@ -97,6 +97,7 @@ final class Browser: UIViewController {
     private var requestedURL: URL?
     private var awaitingFirstAppearance = true
     private let lastDocumentKey = "LastOpenDocumentBookmark"
+    private let lastLocalDocumentKey = "LastOpenDocumentRelativePath"
     private let returnedToLibraryKey = "ReturnedToLibrary"
     private let library = UIStackView()
     private let scroll = UIScrollView()
@@ -251,7 +252,14 @@ final class Browser: UIViewController {
     }
 
     private func lastDocumentURL() -> URL? {
-        guard let bookmark = UserDefaults.standard.data(forKey: lastDocumentKey) else { return nil }
+        let defaults = UserDefaults.standard
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .resolvingSymlinksInPath().standardizedFileURL
+        if let relative = defaults.string(forKey: lastLocalDocumentKey) {
+            let local = documents.appendingPathComponent(relative).resolvingSymlinksInPath().standardizedFileURL
+            if local.path.hasPrefix(documents.path + "/"), FileManager.default.fileExists(atPath: local.path) { return local }
+        }
+        guard let bookmark = defaults.data(forKey: lastDocumentKey) else { return nil }
         var stale = false
         #if targetEnvironment(macCatalyst)
         let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
@@ -262,14 +270,20 @@ final class Browser: UIViewController {
     }
 
     private func rememberOpenDocument(_ url: URL) {
+        let defaults = UserDefaults.standard
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let relative = path.hasPrefix(documents) ? String(path.dropFirst(documents.count)) : nil
+        defaults.set(relative, forKey: lastLocalDocumentKey)
         #if targetEnvironment(macCatalyst)
         let options: URL.BookmarkCreationOptions = [.withSecurityScope]
         #else
         let options: URL.BookmarkCreationOptions = []
         #endif
         let bookmark = try? url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
-        UserDefaults.standard.set(bookmark, forKey: lastDocumentKey)
-        UserDefaults.standard.set(false, forKey: returnedToLibraryKey)
+        defaults.set(bookmark, forKey: lastDocumentKey)
+        defaults.set(false, forKey: returnedToLibraryKey)
     }
 
     private func blankPDF() throws -> URL {
