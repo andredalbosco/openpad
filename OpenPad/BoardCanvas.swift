@@ -8,7 +8,6 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private var pageSource: PDFDocument?
     private var pages: [CGRect] = []
     private var tiles: [Int: BoardPageTiles] = [:]
-    private var renderLock = NSLock()
     private let dots = BoardDotGrid()
     private let savedInk = BoardInkView()
     private let liveInk = CAShapeLayer()
@@ -111,7 +110,6 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         livePath = nil
         tiles.values.forEach { $0.removeFromSuperlayer() }
         tiles.removeAll()
-        renderLock = NSLock()
         let pdf = document.pdf
         pageSource = pdf
         let reference = pdf.documentRef
@@ -174,6 +172,10 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     }
 
     func refreshInk() { savedInk.replace(with: document.strokes) }
+
+    func refreshHighlights() {
+        for tile in tiles.values { tile.setNeedsDisplay() }
+    }
 
     func finishStroke() {
         stopCoasting()
@@ -317,7 +319,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
             if visible.intersects(rect) {
                 needed.insert(index)
                 if tiles[index] == nil, let source = pageSource, let page = source.page(at: index) {
-                    let tile = BoardPageTiles(page: page, document: source, lock: renderLock, size: rect.size,
+                    let tile = BoardPageTiles(page: page, document: source, lock: document.pageDrawingLock, size: rect.size,
                                               displayScale: traitCollection.displayScale,
                                               drawsDivider: document.compactPages && index > 0)
                     layer.insertSublayer(tile, below: savedInk.layer)
@@ -389,6 +391,20 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         moveCamera()
     }
 
+    #if targetEnvironment(macCatalyst)
+    func scroll(by delta: CGPoint) {
+        stopCoasting()
+        translate(by: delta)
+    }
+
+    func scrollDidEnd() { rememberCamera() }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        // The enclosing scroll view handles unmodified wheel deltas and their momentum.
+        gestureRecognizer !== pan || event.type != .scroll || event.modifierFlags.contains(.command)
+    }
+    #endif
+
     private func startCoasting(_ initial: CGPoint) {
         guard !UIAccessibility.isReduceMotionEnabled, hypot(initial.x, initial.y) > 60 else { return }
         velocity = initial
@@ -451,6 +467,62 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         (gestureRecognizer === pinch && other === pan) || (gestureRecognizer === pan && other === pinch)
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Keep the board fixed in the viewport while native trackpad and wheel scrolling move its camera.
+final class MacBoardViewport: UIScrollView, UIScrollViewDelegate {
+    private let canvas: BoardCanvas
+    private let midpoint: CGFloat = 32768
+    private var previousOffset = CGPoint.zero
+    private var repositioning = false
+
+    init(canvas: BoardCanvas) {
+        self.canvas = canvas
+        super.init(frame: .zero)
+        contentInsetAdjustmentBehavior = .never
+        showsVerticalScrollIndicator = false
+        showsHorizontalScrollIndicator = false
+        bounces = false
+        scrollsToTop = false
+        panGestureRecognizer.allowedTouchTypes = []
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(canvas)
+        NSLayoutConstraint.activate([
+            canvas.leadingAnchor.constraint(equalTo: frameLayoutGuide.leadingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: frameLayoutGuide.trailingAnchor),
+            canvas.topAnchor.constraint(equalTo: frameLayoutGuide.topAnchor),
+            canvas.bottomAnchor.constraint(equalTo: frameLayoutGuide.bottomAnchor)
+        ])
+        contentSize = CGSize(width: midpoint * 2, height: midpoint * 2)
+        recenter()
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(canvas:)") }
+
+    private func recenter() {
+        repositioning = true
+        contentOffset = CGPoint(x: midpoint, y: midpoint)
+        previousOffset = contentOffset
+        repositioning = false
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !repositioning else { return }
+        let next = contentOffset
+        let delta = CGPoint(x: previousOffset.x - next.x, y: previousOffset.y - next.y)
+        previousOffset = next
+        if delta != .zero { canvas.scroll(by: delta) }
+        if abs(next.x - midpoint) > midpoint / 2 || abs(next.y - midpoint) > midpoint / 2 { recenter() }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { canvas.scrollDidEnd() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { canvas.scrollDidEnd() }
+}
+#endif
 
 /// The bitmap moves with the paper. Panning only shifts its layer, and pinching reuses it between scale levels.
 private final class BoardDotGrid: UIView {

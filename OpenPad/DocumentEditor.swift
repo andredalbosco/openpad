@@ -28,7 +28,7 @@ class DocumentEditor: UIViewController {
 
     var allowsEditing: Bool {
         #if targetEnvironment(macCatalyst)
-        false
+        FileManager.default.isWritableFile(atPath: file.fileURL.path)
         #else
         true
         #endif

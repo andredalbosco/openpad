@@ -23,8 +23,27 @@ final class BoardDocument: UIDocument {
         var version = 2
         var outlines: [Data] = []
         var camera: BoardCameraState?
+        var highlights: [[HighlightLine]]?
     }
 
+    private struct HighlightLine: Codable {
+        let page: Int
+        let bounds: CGRect
+
+        func attach(to pdf: PDFDocument) -> PDFAnnotation? {
+            guard (0..<pdf.pageCount).contains(page), let target = pdf.page(at: page),
+                  !bounds.isEmpty, !bounds.isInfinite, bounds.minX.isFinite, bounds.minY.isFinite,
+                  bounds.maxX.isFinite, bounds.maxY.isFinite else { return nil }
+            let annotation = PDFHighlight.annotation(for: bounds)
+            target.addAnnotation(annotation)
+            return annotation
+        }
+    }
+
+    // Board tiles may draw PDF annotations on a background thread.
+    let pageDrawingLock = NSLock()
+    @MainActor private var highlightAnnotations: [[PDFAnnotation]] = []
+    @MainActor var canUndoHighlight: Bool { !highlightAnnotations.isEmpty }
     @MainActor private(set) var pdf = PDFDocument()
     @MainActor private(set) var exercises: [BookExercise] = []
     @MainActor private(set) var strokes: [CGPath] = []
@@ -107,6 +126,12 @@ final class BoardDocument: UIDocument {
         if loaded.version == 1 && loaded.outlines.isEmpty { loaded.version = 2 }
         let paths = try loaded.outlines.map(BoardPath.decode)
         let document = try Self.openPDF(source)
+        let highlights = try (loaded.highlights ?? []).map { group in
+            try group.map { line in
+                guard let annotation = line.attach(to: document) else { throw CocoaError(.fileReadCorruptFile) }
+                return annotation
+            }
+        }
         let wrapper = try FileWrapper(url: source, options: [])
         let studyURL = url.appendingPathComponent(Self.studyName)
         var study: FileWrapper?
@@ -122,6 +147,7 @@ final class BoardDocument: UIDocument {
         onModelQueue {
             self.pdf = document
             self.strokes = paths
+            self.highlightAnnotations = highlights
             self.strokeEdits.removeAll()
             self.manifest = loaded
             self.sourceWrapper = wrapper
@@ -152,6 +178,27 @@ final class BoardDocument: UIDocument {
         strokes.append(outline)
         manifest.outlines.append(data)
         strokeEdits.append(.draw)
+        updateChangeCount(.done)
+    }
+
+    @MainActor func highlight(_ selection: PDFSelection) {
+        let lines = PDFHighlight.lines(in: selection, document: pdf).map {
+            HighlightLine(page: pdf.index(for: $0.page), bounds: $0.bounds)
+        }
+        guard !lines.isEmpty else { return }
+        let annotations = pageDrawingLock.withLock { lines.compactMap { $0.attach(to: pdf) } }
+        if manifest.highlights == nil { manifest.highlights = [] }
+        manifest.highlights?.append(lines)
+        highlightAnnotations.append(annotations)
+        updateChangeCount(.done)
+    }
+
+    @MainActor func undoHighlight() {
+        guard let group = highlightAnnotations.popLast() else { return }
+        pageDrawingLock.withLock {
+            for annotation in group { annotation.page?.removeAnnotation(annotation) }
+        }
+        manifest.highlights?.removeLast()
         updateChangeCount(.done)
     }
 

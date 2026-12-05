@@ -21,7 +21,7 @@ final class BoardEditor: DocumentEditor {
 
     override func loadView() {
         #if targetEnvironment(macCatalyst)
-        view = canvas
+        view = MacBoardViewport(canvas: canvas)
         #else
         let surface = UIView()
         surface.backgroundColor = .systemBackground
@@ -49,7 +49,7 @@ final class BoardEditor: DocumentEditor {
         let jump = UIAction(title: "Go to Page…", image: UIImage(systemName: "number")) { [weak self] _ in
             self?.choosePage()
         }
-        let read = UIAction(title: "Read Source PDF", image: UIImage(systemName: "book")) { [weak self] _ in
+        let read = UIAction(title: "Read & Highlight", image: UIImage(systemName: "book")) { [weak self] _ in
             self?.showReader()
         }
         let zoomIn = UIAction(title: "Zoom In", image: UIImage(systemName: "plus.magnifyingglass")) { [weak self] _ in
@@ -61,15 +61,22 @@ final class BoardEditor: DocumentEditor {
         let fitWidth = UIAction(title: "Fit Page Width", image: UIImage(systemName: "arrow.left.and.right")) { [weak self] _ in
             self?.canvas.fitPageWidth()
         }
-        let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"),
-                                   menu: UIMenu(children: [jump, read, fitWidth, zoomIn, zoomOut]))
+        #if targetEnvironment(macCatalyst)
+        let bookActions = [jump, fitWidth, zoomIn, zoomOut]
+        #else
+        let bookActions = [jump, read, fitWidth, zoomIn, zoomOut]
+        #endif
+        let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: bookActions))
         menu.accessibilityLabel = "Book options"
         let contents = UIBarButtonItem(image: UIImage(systemName: "list.bullet"), primaryAction: UIAction { [weak self] _ in
             self?.showContents()
         })
         contents.accessibilityLabel = "Contents and exercises"
+        #if targetEnvironment(macCatalyst)
+        let readButton = UIBarButtonItem(title: "Read & Highlight", primaryAction: read)
+        navigationItem.rightBarButtonItems = [menu, contents, readButton]
+        #else
         navigationItem.rightBarButtonItems = [menu, contents]
-        #if !targetEnvironment(macCatalyst)
         sidebar.onShelf = { [weak self] name in self?.onOpenShelf?(name) }
         sidebar.onTool = { [weak self] erasing in
             guard let self else { return }
@@ -93,17 +100,31 @@ final class BoardEditor: DocumentEditor {
         updateControls()
     }
 
-    override var hasUndo: Bool { document.canUndoStroke }
+    override var hasUndo: Bool {
+        #if targetEnvironment(macCatalyst)
+        document.canUndoHighlight
+        #else
+        document.canUndoStroke
+        #endif
+    }
     override func setInkEnabled(_ enabled: Bool) {
+        reader?.updateControls()
+        #if targetEnvironment(macCatalyst)
+        canvas.inkEnabled = false
+        #else
         canvas.inkEnabled = enabled
-        #if !targetEnvironment(macCatalyst)
         sidebar.update(erasing: canvas.isErasing, enabled: enabled, canUndo: enabled && hasUndo, dots: canvas.showsDots)
         #endif
     }
     override func finishStroke() { if isViewLoaded { canvas.finishStroke() } }
     override func removeLastStroke() {
+        #if targetEnvironment(macCatalyst)
+        document.undoHighlight()
+        canvas.refreshHighlights()
+        #else
         document.undoStroke()
         canvas.refreshInk()
+        #endif
     }
 
     private func showContents() {
@@ -144,7 +165,12 @@ final class BoardEditor: DocumentEditor {
         guard let navigationController, reader == nil else { return }
         finishStroke()
         pageBeforeReading = canvas.currentPageIndex
-        let controller = SourceReader(document: document.pdf, startPage: pageBeforeReading, position: position)
+        let controller = SourceReader(board: document, startPage: pageBeforeReading, position: position)
+        controller.canHighlight = { [weak self] in self?.canEdit == true }
+        controller.onHighlightChanged = { [weak self] in
+            self?.canvas.refreshHighlights()
+            self?.updateControls()
+        }
         reader = controller
         navigationController.pushViewController(controller, animated: animated)
     }
@@ -176,24 +202,60 @@ final class BoardEditor: DocumentEditor {
 
 private final class SourceReader: UIViewController {
     let pdfView = PDFView()
+    private let board: BoardDocument
+    var canHighlight: () -> Bool = { false }
+    var onHighlightChanged: (() -> Void)?
+    private lazy var highlightButton = UIBarButtonItem(title: "Highlight", style: .plain, target: self,
+                                                     action: #selector(highlightSelection))
+    private lazy var undoButton = UIBarButtonItem(image: UIImage(systemName: "arrow.uturn.backward"),
+                                                 style: .plain, target: self, action: #selector(undoHighlight))
     private let startPage: Int
     private var pendingPosition: PDFReadingPosition?
     private var appeared = false
 
     var position: PDFReadingPosition? { appeared ? PDFReadingPosition(in: pdfView) : pendingPosition }
 
-    init(document: PDFDocument, startPage: Int, position: PDFReadingPosition?) {
+    init(board: BoardDocument, startPage: Int, position: PDFReadingPosition?) {
+        self.board = board
         self.startPage = startPage
         self.pendingPosition = position
         super.init(nibName: nil, bundle: nil)
         title = "Source PDF"
         pdfView.displayMode = .singlePageContinuous
         pdfView.displayDirection = .vertical
-        pdfView.document = document
+        pdfView.document = board.pdf
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(document:startPage:)") }
     override func loadView() { view = pdfView }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        highlightButton.accessibilityHint = "Highlight the selected text"
+        undoButton.accessibilityLabel = "Undo highlight"
+        navigationItem.rightBarButtonItems = [highlightButton, undoButton]
+        NotificationCenter.default.addObserver(self, selector: #selector(updateControls),
+                                               name: .PDFViewSelectionChanged, object: pdfView)
+        updateControls()
+    }
+
+    @objc func updateControls() {
+        highlightButton.isEnabled = canHighlight() && pdfView.currentSelection?.pages.isEmpty == false
+        undoButton.isEnabled = canHighlight() && board.canUndoHighlight
+    }
+
+    @objc private func highlightSelection() {
+        guard canHighlight(), let selection = pdfView.currentSelection else { return }
+        board.highlight(selection)
+        pdfView.clearSelection()
+        onHighlightChanged?()
+    }
+
+    @objc private func undoHighlight() {
+        guard canHighlight() else { return }
+        board.undoHighlight()
+        onHighlightChanged?()
+    }
 
     func reload(document: PDFDocument) {
         pendingPosition = position
