@@ -31,12 +31,12 @@ final class BoardEditor: DocumentEditor {
         surface.addSubview(sidebar)
         let safe = surface.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            sidebar.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            sidebar.rightAnchor.constraint(equalTo: safe.rightAnchor),
             sidebar.topAnchor.constraint(equalTo: safe.topAnchor),
             sidebar.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
             sidebar.widthAnchor.constraint(equalToConstant: 66),
-            canvas.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            canvas.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            canvas.leftAnchor.constraint(equalTo: surface.leftAnchor),
+            canvas.rightAnchor.constraint(equalTo: sidebar.leftAnchor),
             canvas.topAnchor.constraint(equalTo: surface.topAnchor),
             canvas.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
         ])
