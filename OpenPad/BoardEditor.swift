@@ -1,9 +1,11 @@
 import PDFKit
+import SwiftUI
 import UIKit
 
 final class BoardEditor: DocumentEditor {
     private let document: BoardDocument
     private lazy var canvas = BoardCanvas(document: document, cameraKey: positionKey + ".camera")
+    private let bookOptions = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: nil)
     var onOpenShelf: ((String) -> Void)?
     #if !targetEnvironment(macCatalyst)
     private let sidebar = BoardSidebar()
@@ -61,22 +63,25 @@ final class BoardEditor: DocumentEditor {
         let fitWidth = UIAction(title: "Fit Page Width", image: UIImage(systemName: "arrow.left.and.right")) { [weak self] _ in
             self?.canvas.fitPageWidth()
         }
+        let settings = UIAction(title: "Board Settings…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+            self?.showBoardSettings()
+        }
         #if targetEnvironment(macCatalyst)
-        let bookActions = [jump, fitWidth, zoomIn, zoomOut]
+        let bookActions = [jump, fitWidth, zoomIn, zoomOut, settings]
         #else
-        let bookActions = [jump, read, fitWidth, zoomIn, zoomOut]
+        let bookActions = [jump, read, fitWidth, zoomIn, zoomOut, settings]
         #endif
-        let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: bookActions))
-        menu.accessibilityLabel = "Book options"
+        bookOptions.menu = UIMenu(children: bookActions)
+        bookOptions.accessibilityLabel = "Book options"
         let contents = UIBarButtonItem(image: UIImage(systemName: "list.bullet"), primaryAction: UIAction { [weak self] _ in
             self?.showContents()
         })
         contents.accessibilityLabel = "Contents and exercises"
         #if targetEnvironment(macCatalyst)
         let readButton = UIBarButtonItem(title: "Read & Highlight", primaryAction: read)
-        navigationItem.rightBarButtonItems = [menu, contents, readButton]
+        navigationItem.rightBarButtonItems = [bookOptions, contents, readButton]
         #else
-        navigationItem.rightBarButtonItems = [menu, contents]
+        navigationItem.rightBarButtonItems = [bookOptions, contents]
         sidebar.onShelf = { [weak self] name in self?.onOpenShelf?(name) }
         sidebar.onTool = { [weak self] erasing in
             guard let self else { return }
@@ -125,6 +130,23 @@ final class BoardEditor: DocumentEditor {
         document.undoStroke()
         canvas.refreshInk()
         #endif
+    }
+
+    private func showBoardSettings() {
+        finishStroke()
+        let settings = BoardSettingsView(preferences: canvas.preferences, onChange: { [weak self] preferences in
+            self?.canvas.preferences = preferences
+            self?.updateControls()
+        }, onDone: { [weak self] in self?.dismiss(animated: true) })
+        let panel = UIHostingController(rootView: settings)
+        panel.preferredContentSize = CGSize(width: 350, height: 385)
+        #if targetEnvironment(macCatalyst)
+        panel.modalPresentationStyle = .formSheet
+        #else
+        panel.modalPresentationStyle = .popover
+        panel.popoverPresentationController?.sourceItem = bookOptions
+        #endif
+        present(panel, animated: true)
     }
 
     private func showContents() {
@@ -199,6 +221,59 @@ final class BoardEditor: DocumentEditor {
     }
 }
 
+private struct BoardSettingsView: View {
+    @State var preferences: BoardPreferences
+    let onChange: (BoardPreferences) -> Void
+    let onDone: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("Board Settings").font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done", action: onDone)
+                }
+                Toggle("Show dots", isOn: $preferences.showsDots)
+                VStack(spacing: 12) {
+                    slider("Dot spacing", value: $preferences.spacingMM, range: 2...10, step: 0.5,
+                           displayValue: "\(preferences.spacingMM.formatted(.number.precision(.fractionLength(0...1)))) mm")
+                    slider("Dot darkness", value: $preferences.dotOpacity, range: 0.1...0.9, step: 0.05,
+                           displayValue: preferences.dotOpacity.formatted(.percent.precision(.fractionLength(0))))
+                }
+                .disabled(!preferences.showsDots)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Scroll guidance").accessibilityHidden(true)
+                    Picker("Scroll guidance", selection: $preferences.scrollGuidance) {
+                        Text("Off").tag(BoardScrollGuidance.off)
+                        Text("Standard").tag(BoardScrollGuidance.standard)
+                        Text("Strong").tag(BoardScrollGuidance.strong)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Button("Restore Defaults") { preferences = BoardPreferences() }
+                    .disabled(preferences == BoardPreferences())
+            }
+            .padding(20)
+        }
+        .onChange(of: preferences, perform: onChange)
+    }
+
+    private func slider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double,
+                        displayValue: String) -> some View {
+        VStack(spacing: 3) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text(displayValue).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .accessibilityHidden(true)
+            Slider(value: value, in: range, step: step) { Text(label) }
+                .labelsHidden()
+                .accessibilityValue(Text(displayValue))
+        }
+    }
+}
 
 private final class SourceReader: UIViewController {
     let pdfView = PDFView()

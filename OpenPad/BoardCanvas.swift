@@ -3,6 +3,72 @@ import UIKit
 
 private let boardBackground = UIColor(white: 0.94, alpha: 1)
 
+enum BoardScrollGuidance: String, CaseIterable {
+    case off, standard, strong
+
+    fileprivate var driftRatio: CGFloat {
+        switch self {
+        case .off: return 0
+        case .standard: return 0.5
+        case .strong: return 1
+        }
+    }
+}
+
+struct BoardPreferences: Equatable {
+    var showsDots = true
+    var spacingMM = 5.0
+    var dotOpacity = 0.4
+    var scrollGuidance = BoardScrollGuidance.standard
+
+    static var saved: Self {
+        let defaults = UserDefaults.standard
+        var value = Self()
+        value.showsDots = defaults.object(forKey: "BoardShowsDots") as? Bool ?? value.showsDots
+        let spacing = defaults.double(forKey: "BoardDotSpacingMM")
+        if (2...10).contains(spacing) { value.spacingMM = spacing }
+        let opacity = defaults.double(forKey: "BoardDotOpacity")
+        if (0.1...0.9).contains(opacity) { value.dotOpacity = opacity }
+        if let name = defaults.string(forKey: "BoardScrollGuidance"), let guidance = BoardScrollGuidance(rawValue: name) {
+            value.scrollGuidance = guidance
+        }
+        return value
+    }
+
+    fileprivate func save() {
+        let defaults = UserDefaults.standard
+        defaults.set(showsDots, forKey: "BoardShowsDots")
+        defaults.set(spacingMM, forKey: "BoardDotSpacingMM")
+        defaults.set(dotOpacity, forKey: "BoardDotOpacity")
+        defaults.set(scrollGuidance.rawValue, forKey: "BoardScrollGuidance")
+    }
+}
+
+/// Follow the book vertically until the swipe has a clear sideways component.
+private struct BookPanGuide {
+    private var driftRatio: CGFloat = 0
+    private var sidewaysTravel: CGFloat = 0
+    var followsPage: Bool { driftRatio > 0 }
+
+    mutating func begin(onPage: Bool, guidance: BoardScrollGuidance) {
+        driftRatio = onPage ? guidance.driftRatio : 0
+        sidewaysTravel = 0
+    }
+
+    mutating func movement(for delta: CGPoint) -> CGPoint {
+        guard followsPage else { return delta }
+        // Measure in screen points so the gesture feels the same at every zoom.
+        let x = sidewaysTravel + delta.x
+        let driftAllowance = abs(delta.y) * driftRatio
+        sidewaysTravel = x >= 0 ? max(0, x - driftAllowance) : min(0, x + driftAllowance)
+        if abs(sidewaysTravel) >= 5 {
+            driftRatio = 0
+            return CGPoint(x: sidewaysTravel, y: delta.y)
+        }
+        return CGPoint(x: 0, y: delta.y)
+    }
+}
+
 /// Pages and ink share a top-down world measured in PDF points.
 final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private let document: BoardDocument
@@ -27,6 +93,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private var velocity = CGPoint.zero
     private var lastFrameTime: CFTimeInterval = 0
     private let pan = UIPanGestureRecognizer()
+    private var panGuide = BookPanGuide()
     private let pinch = UIPinchGestureRecognizer()
     private let eraser = UILongPressGestureRecognizer()
     private var lastErasePoint: CGPoint?
@@ -44,11 +111,23 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     })
 
     var onStrokeCommitted: (() -> Void)?
-    var showsDots = UserDefaults.standard.object(forKey: "BoardShowsDots") as? Bool ?? true {
+    var preferences = BoardPreferences.saved {
         didSet {
-            UserDefaults.standard.set(showsDots, forKey: "BoardShowsDots")
-            dots.isHidden = !showsDots
-            if showsDots { dots.position(in: bounds, center: cameraCenter, zoom: scale) }
+            guard preferences != oldValue else { return }
+            preferences.save()
+            dots.isHidden = !preferences.showsDots
+            positionDots()
+        }
+    }
+    var showsDots: Bool {
+        get { preferences.showsDots }
+        set { preferences.showsDots = newValue }
+    }
+
+    private func positionDots() {
+        if showsDots {
+            dots.position(in: bounds, center: cameraCenter, zoom: scale,
+                          spacingMM: preferences.spacingMM, opacity: preferences.dotOpacity)
         }
     }
     var isErasing = false {
@@ -244,6 +323,12 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         return low
     }
 
+    fileprivate func isOnPage(_ location: CGPoint) -> Bool {
+        let point = worldPoint(location)
+        let index = firstPage(endingAtOrAfter: point.y)
+        return index < pages.count && pages[index].contains(point)
+    }
+
     var currentPageIndex: Int {
         guard !pages.isEmpty else { return 0 }
         let next = min(pages.count - 1, firstPage(endingAtOrAfter: cameraCenter.y))
@@ -315,7 +400,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         var index = firstPage(endingAtOrAfter: visible.minY)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if showsDots { dots.position(in: bounds, center: cameraCenter, zoom: scale) }
+        positionDots()
         while index < pages.count, pages[index].minY <= visible.maxY {
             let rect = pages[index]
             if visible.intersects(rect) {
@@ -355,30 +440,39 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         let touches = g.numberOfTouches
         switch g.state {
         case .began, .changed, .ended:
+            let delta = g.translation(in: self)
             if g.state == .began {
                 stopCoasting()
+                let point = g.location(in: self)
+                let start = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+                panGuide.begin(onPage: isOnPage(start), guidance: preferences.scrollGuidance)
                 previousPanTouches = touches
                 restartPan = false
                 canCoast = false
             }
-            let delta = g.translation(in: self)
             g.setTranslation(.zero, in: self)
             if pinch.state == .began || pinch.state == .changed || restartPan ||
                 (g.state == .changed && previousPanTouches != touches) {
                 previousPanTouches = touches
                 restartPan = false
                 canCoast = false
+                panGuide.begin(onPage: isOnPage(g.location(in: self)), guidance: preferences.scrollGuidance)
             } else if g.modifierFlags.contains(.command) {
                 let location = g.location(in: self)
                 zoom(to: scale * exp(delta.y / 250), around: location, keeping: worldPoint(location))
                 canCoast = false
             } else {
-                if delta != .zero { translate(by: delta) }
+                let movement = panGuide.movement(for: delta)
+                if movement != .zero { translate(by: movement) }
                 // Scroll devices deliver their own momentum. Only a physical finger drag needs a glide.
                 if g.state != .ended { canCoast = directPan && touches == 1 }
             }
             if g.state == .ended {
-                if canCoast { startCoasting(g.velocity(in: self)) }
+                if canCoast {
+                    var velocity = g.velocity(in: self)
+                    if panGuide.followsPage { velocity.x = 0 }
+                    startCoasting(velocity)
+                }
                 if deceleration == nil { rememberCamera() }
                 canCoast = false
             }
@@ -477,6 +571,9 @@ final class MacBoardViewport: UIScrollView, UIScrollViewDelegate {
     private let midpoint: CGFloat = 32768
     private var previousOffset = CGPoint.zero
     private var repositioning = false
+    private var scrollGuide = BookPanGuide()
+    private var lastScrollTime: CFTimeInterval = 0
+    private var pointerLocation: CGPoint?
 
     init(canvas: BoardCanvas) {
         self.canvas = canvas
@@ -498,6 +595,7 @@ final class MacBoardViewport: UIScrollView, UIScrollViewDelegate {
         contentSize = CGSize(width: midpoint * 2, height: midpoint * 2)
         recenter()
         delegate = self
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
     }
 
     required init?(coder: NSCoder) { fatalError("Use init(canvas:)") }
@@ -509,12 +607,30 @@ final class MacBoardViewport: UIScrollView, UIScrollViewDelegate {
         repositioning = false
     }
 
+    @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+        pointerLocation = gesture.state == .began || gesture.state == .changed ? gesture.location(in: canvas) : nil
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        lastScrollTime = 0
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !repositioning else { return }
         let next = contentOffset
         let delta = CGPoint(x: previousOffset.x - next.x, y: previousOffset.y - next.y)
         previousOffset = next
-        if delta != .zero { canvas.scroll(by: delta) }
+        if delta != .zero {
+            let now = CACurrentMediaTime()
+            // Mouse wheels can deliver scroll deltas without drag begin/end callbacks.
+            if lastScrollTime == 0 || now - lastScrollTime > 0.22 {
+                let origin = pointerLocation ?? CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)
+                scrollGuide.begin(onPage: canvas.isOnPage(origin), guidance: canvas.preferences.scrollGuidance)
+            }
+            lastScrollTime = now
+            let movement = scrollGuide.movement(for: delta)
+            if movement != .zero { canvas.scroll(by: movement) }
+        }
         if abs(next.x - midpoint) > midpoint / 2 || abs(next.y - midpoint) > midpoint / 2 { recenter() }
     }
 
@@ -540,11 +656,16 @@ private final class BoardDotGrid: UIView {
 
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
-    func position(in viewport: CGRect, center: CGPoint, zoom: CGFloat) {
+    func position(in viewport: CGRect, center: CGPoint, zoom: CGFloat, spacingMM: Double, opacity: Double) {
         guard !viewport.isEmpty else { return }
-        var worldSpacing = 5 * 72.0 / 25.4
-        let originalSpacing = worldSpacing * zoom
-        while worldSpacing * zoom < 10 { worldSpacing *= 2 }
+        var worldSpacing = spacingMM * 72 / 25.4
+        // Thin every density at the same zoom so a tighter setting always has more dots.
+        let referenceSpacing = 5 * 72.0 / 25.4 * zoom
+        var reference = referenceSpacing
+        while reference < 10 {
+            worldSpacing *= 2
+            reference *= 2
+        }
         let spacing = worldSpacing * zoom
         let cell = pow(2, floor(log2(spacing)))
         let size = CGSize(width: viewport.width + 2 * cell, height: viewport.height + 2 * cell)
@@ -560,7 +681,7 @@ private final class BoardDotGrid: UIView {
         }
         layer.position = CGPoint(x: origin(viewport.midX, center.x), y: origin(viewport.midY, center.y))
         layer.setAffineTransform(CGAffineTransform(scaleX: spacing / cell, y: spacing / cell))
-        layer.opacity = Float(max(0.35, min(1, originalSpacing / 10)))
+        layer.opacity = Float(opacity * max(0.35, min(1, referenceSpacing / 10)))
     }
 
     override func draw(_ rect: CGRect) {
@@ -570,7 +691,7 @@ private final class BoardDotGrid: UIView {
         format.opaque = false
         let tile = UIGraphicsImageRenderer(size: CGSize(width: cellSize, height: cellSize), format: format).image { renderer in
             let radius: CGFloat = 0.7
-            renderer.cgContext.setFillColor(gray: 0.36, alpha: 0.40)
+            renderer.cgContext.setFillColor(gray: 0.36, alpha: 1)
             renderer.cgContext.fillEllipse(in: CGRect(x: cellSize / 2 - radius, y: cellSize / 2 - radius,
                                                       width: 2 * radius, height: 2 * radius))
         }
