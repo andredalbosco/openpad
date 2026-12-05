@@ -1,6 +1,8 @@
 import PDFKit
 import UIKit
 
+private let boardBackground = UIColor(white: 0.94, alpha: 1)
+
 /// Pages and ink share a top-down world measured in PDF points.
 final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
     private let document: BoardDocument
@@ -69,7 +71,7 @@ final class BoardCanvas: UIView, UIGestureRecognizerDelegate {
         self.document = document
         self.cameraKey = cameraKey
         super.init(frame: .zero)
-        backgroundColor = UIColor(white: 0.94, alpha: 1)
+        backgroundColor = boardBackground
         clipsToBounds = true
         isMultipleTouchEnabled = true
         dots.isHidden = !showsDots
@@ -582,6 +584,25 @@ private final class BoardPageTiles: CATiledLayer {
     private let source: PDFDocument?
     private let drawingLock: NSLock
     private let drawsDivider: Bool
+    // Computed under drawingLock on the first tile draw and reused across zoom levels.
+    private lazy var textUnderlay: [CGRect] = {
+        guard let page, let text = page.string else { return [] }
+        let length = min(text.utf16.count, page.numberOfCharacters)
+        let crop = page.bounds(for: .cropBox)
+        var rects: [CGRect] = []
+        Self.printedWords.enumerateMatches(in: text, range: NSRange(location: 0, length: length)) { match, _, _ in
+            guard let match, let selection = page.selection(for: match.range) else { return }
+            // A wrapped word can span two short segments on opposite sides of the page.
+            for line in selection.selectionsByLine() {
+                let box = line.bounds(for: page)
+                guard !box.isEmpty, !box.isInfinite else { continue }
+                let rect = box.insetBy(dx: -2, dy: -2).intersection(crop)
+                if !rect.isEmpty { rects.append(rect) }
+            }
+        }
+        return rects
+    }()
+    private static let printedWords = try! NSRegularExpression(pattern: #"\S+"#)
 
     init(page: PDFPage, document: PDFDocument, lock: NSLock, size: CGSize, displayScale: CGFloat, drawsDivider: Bool) {
         self.page = page
@@ -620,6 +641,11 @@ private final class BoardPageTiles: CATiledLayer {
         if let reference = page.pageRef {
             ctx.saveGState()
             ctx.concatenate(reference.getDrawingTransform(.cropBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
+            // Cover the grid beneath words before compositing the PDF and its annotations.
+            ctx.saveGState()
+            ctx.setFillColor(boardBackground.cgColor)
+            ctx.fill(textUnderlay)
+            ctx.restoreGState()
             ctx.drawPDFPage(reference)
             ctx.restoreGState()
             // PDFKit applies the crop offset and page rotation to each annotation itself.
