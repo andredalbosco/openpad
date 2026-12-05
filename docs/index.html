@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Try OpenPad’s 0.8 mm fountain pen on a blank sheet.">
+  <title>OpenPad · Fountain pen</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #fffefa;
+      --ink: #202420;
+      --muted: #656a65;
+      --rule: #dcdfd8;
+      --dot: #d3d7cf;
+      font: 100% -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--paper);
+      color: var(--ink);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --paper: #202321; --ink: #f0f1ed; --muted: #b6bcb5; --rule: #3b403c; --dot: #454b46; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+    header {
+      display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
+      padding: max(.375rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) .375rem max(1rem, env(safe-area-inset-left));
+      border-bottom: 1px solid var(--rule);
+    }
+    h1 { margin: 0; font-size: 1.125rem; font-weight: 650; letter-spacing: -.025em; }
+    header span { font-size: .875rem; color: var(--muted); }
+    button {
+      margin-left: auto; min-height: 44px; padding: 0 .625rem;
+      border: 0; border-radius: .5rem; background: transparent; color: inherit; font: inherit; cursor: pointer;
+    }
+    button:enabled:hover { background: var(--rule); }
+    button:disabled { color: var(--muted); opacity: .6; cursor: default; }
+    main {
+      position: relative; flex: 1; min-height: 0;
+      background-image: radial-gradient(var(--dot) .8px, transparent .9px);
+      background-size: 18px 18px;
+    }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; cursor: crosshair; }
+    p { position: absolute; top: 1rem; left: max(1rem, env(safe-area-inset-left)); margin: 0; color: var(--muted); pointer-events: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>OpenPad</h1>
+    <span>Fountain pen · 0.8 mm</span>
+    <button id="clear" type="button" disabled>Clear</button>
+  </header>
+  <main>
+    <canvas aria-label="Fountain pen writing surface"></canvas>
+    <p id="hint">Draw with a pen, finger, or mouse.</p>
+  </main>
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>
